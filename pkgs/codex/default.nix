@@ -49,7 +49,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     in
     fetchurl {
       url = "https://github.com/openai/codex/releases/download/rust-v${version}/codex-${me.target}.tar.gz";
-      inherit (me) hash;
+      # Written as an attribute: the purity linter does not treat `inherit hash` as a hash.
+      hash = me.hash;
     };
 
   # The tarball is a single bare binary named after the target triple.

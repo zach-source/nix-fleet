@@ -18,7 +18,9 @@ buildGoModule rec {
 
   src = ../../cmd/nixfleet;
 
-  vendorHash = "sha256-JB3QboVypcF0wMFtIP3JJTxbpSeX82F2tWy+n9avQpU=";
+  # vendor/ is committed so hermetic Go tests can run with GOPROXY=off.
+  # buildGoModule rejects a vendor tree when vendorHash is set.
+  vendorHash = null;
 
   nativeBuildInputs = [ installShellFiles ];
   nativeCheckInputs = [ nodejs ];

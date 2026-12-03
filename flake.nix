@@ -12,6 +12,14 @@
       url = "github:nlewo/nix2container";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Pinned in flake.lock. Tests call lib.mkHermetic with this flake's package
+    # set. nixpkgs follows ours so the lock keeps a single `nixpkgs` node:
+    # cmd/nixfleet/workflows_test.go reads nodes.nixpkgs, and a second copy
+    # gets renamed nixpkgs_2.
+    nix-hermetic = {
+      url = "github:zach-source/nix-hermetic";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -21,6 +29,7 @@
       flake-utils,
       nix-darwin,
       nix2container,
+      nix-hermetic,
     }:
     let
       # Supported systems for the CLI/tooling
@@ -109,6 +118,25 @@
           ]
           ++ modules;
         };
+
+      # Linux-only. The Go runners and the VM test are built with this system's
+      # package set. Darwin keeps the checks it already had.
+      hermeticBySystem = forAllSystems (
+        system:
+        if nixpkgsFor.${system}.stdenv.hostPlatform.isLinux then
+          import ./tests/hermetic.nix {
+            inherit (nixpkgs) lib;
+            pkgs = nixpkgsFor.${system};
+            src = ./.;
+            nixHermetic = nix-hermetic;
+            inherit mkNixOSFleetConfiguration;
+          }
+        else
+          {
+            checks = { };
+            packages = { };
+          }
+      );
 
       # Create a nix-darwin configuration with NixFleet modules
       mkDarwinFleetConfiguration =
@@ -205,6 +233,7 @@
           else
             { }
         )
+        // hermeticBySystem.${system}.packages
       );
 
       # Development shell
@@ -285,6 +314,18 @@
             )
             + "\ntouch $out\n"
           );
+        }
+        // hermeticBySystem.${system}.checks
+      );
+
+      # `nix run .#hermetic -- run <name>` reads packages.hermetic-manifest.
+      apps = forAllSystems (
+        system:
+        nixpkgs.lib.optionalAttrs (hermeticBySystem.${system}.packages ? hermetic) {
+          hermetic = {
+            type = "app";
+            program = "${hermeticBySystem.${system}.packages.hermetic}/bin/hermetic";
+          };
         }
       );
 
