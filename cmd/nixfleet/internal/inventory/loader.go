@@ -242,7 +242,7 @@ func (inv *Inventory) Validate() error {
 			return fmt.Errorf("host %q has no address", name)
 		}
 		switch host.Base {
-		case BaseUbuntu, BaseNixOS, BaseDGX, BaseDarwin, BaseSynology:
+		case BaseUbuntu, BaseNixOS, BaseDGX, BaseDarwin, BaseSynology, BaseNetwork:
 		default:
 			return fmt.Errorf("host %q has invalid base %q (must be 'ubuntu', 'nixos', 'dgx', 'darwin' or 'synology')", name, host.Base)
 		}

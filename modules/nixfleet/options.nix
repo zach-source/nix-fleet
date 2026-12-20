@@ -299,6 +299,7 @@ in
           "darwin"
           "dgx"
           "synology"
+          "network"
         ];
         description = ''
           Base OS type.
@@ -317,6 +318,7 @@ in
           packages. See docs.nvidia.com/dgx/dgx-spark/os-and-component-update.
 
           'synology' hosts are managed via the DSM API (Model B), not SSH.
+          'network' hosts are switches managed over their HTTP API (Model B).
         '';
       };
 

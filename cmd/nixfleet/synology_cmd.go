@@ -139,6 +139,12 @@ func synologyLoadConfig(ctx context.Context, host string) (*synology.Config, err
 
 // synologyPassword resolves the DSM password without ever logging it.
 func synologyPassword(cmd *cobra.Command) (string, error) {
+	return apiPassword(cmd, "SYNOLOGY_PASSWORD", "DSM")
+}
+
+// apiPassword reads a Model-B API password from --password-command, else from
+// the env variable. It never logs the value.
+func apiPassword(cmd *cobra.Command, env, what string) (string, error) {
 	if pc, _ := cmd.Flags().GetString("password-command"); pc != "" {
 		out, err := exec.Command("sh", "-c", pc).Output()
 		if err != nil {
@@ -150,10 +156,10 @@ func synologyPassword(cmd *cobra.Command) (string, error) {
 		}
 		return pw, nil
 	}
-	if p := os.Getenv("SYNOLOGY_PASSWORD"); p != "" {
+	if p := os.Getenv(env); p != "" {
 		return p, nil
 	}
-	return "", fmt.Errorf("no DSM password: pass --password-command or set $SYNOLOGY_PASSWORD")
+	return "", fmt.Errorf("no %s password: pass --password-command or set $%s", what, env)
 }
 
 // synologyConnect evaluates config, resolves the password, and logs in.

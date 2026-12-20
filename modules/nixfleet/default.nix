@@ -14,6 +14,7 @@
     # import this.
     ./assertions.nix
     ./synology.nix
+    ./network.nix
     ../../backends/ubuntu/compile.nix
   ];
 
