@@ -183,8 +183,10 @@ Mock SSH client available in `ssh/mock.go` for testing.
 
 ## Nix Integration
 
-Host configs are evaluated with:
+Host configs are in nix-fleet-hosts (see Repository Boundary). Evaluate one
+there:
 ```bash
+cd ~/repos/workspaces/nix-fleet-hosts
 nix eval .#nixfleetConfigurations.{hostname} --json
 ```
 

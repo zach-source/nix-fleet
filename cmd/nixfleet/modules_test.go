@@ -8,9 +8,13 @@ import (
 	"testing"
 )
 
-// importRe matches a module import path in a host file, e.g.
-// `    ../modules/k0s.nix`.
-var importRe = regexp.MustCompile(`\.\./modules/([a-z0-9-]+\.nix)`)
+// localImportRe matches a module import inside this repo, e.g. `../modules/k0s.nix`.
+var localImportRe = regexp.MustCompile(`\.\./modules/([a-z0-9-]+\.nix)`)
+
+// hostImportRe matches a nix-fleet-hosts host importing a module from here, e.g.
+// `"${nixfleetSrc}/modules/k0s.nix"`. A plain `../modules/` there is that
+// repo's own module, so it does not count.
+var hostImportRe = regexp.MustCompile(`\$\{nixfleetSrc\}/modules/([a-z0-9-]+\.nix)`)
 
 // selfImportRe matches a module importing a sibling, e.g. `./model-watchdog.nix`
 // inside modules/llm-inference.nix.
@@ -28,15 +32,12 @@ var reachedByFlake = map[string]bool{"nix-config.nix": true}
 // unmerged branch, or may be the only implementation of something the fleet
 // docs describe as running.
 var knownUnimported = map[string]string{
-	"dolt.nix":           "imported by nix-fleet-hosts hosts/gti.nix:50 via nixfleetSrc, not by a host here",
-	"juicefs.nix":        "paired with the `nixfleet juicefs` command and internal/juicefs",
-	"pki.nix":            "nothing reads nixfleet.pki; cert deployment is Go-side in internal/pki",
-	"base.nix":           "superseded by base-packages.nix, but `base` is an inventory role name",
-	"nginx.nix":          "`nginx` is an inventory role name in inventory/example.yaml",
-	"dns.nix":            "gti's host config moved to nix-fleet-hosts, which has its own modules/dns.nix",
-	"ufw.nix":            "gti's host config moved to nix-fleet-hosts, which uses its own modules/firewall.nix instead",
-	"netboot-server.nix": "imported by nix-fleet-hosts hosts/gti.nix:52 via nixfleetSrc, not by a host here",
-	"installer.nix":      "imported by nix-fleet-hosts hosts/gti.nix:54 via nixfleetSrc, not by a host here",
+	"juicefs.nix": "paired with the `nixfleet juicefs` command and internal/juicefs",
+	"pki.nix":     "nothing reads nixfleet.pki; cert deployment is Go-side in internal/pki",
+	"base.nix":    "superseded by base-packages.nix, but `base` is an inventory role name",
+	"nginx.nix":   "`nginx` is an inventory role name in inventory/example.yaml",
+	"dns.nix":     "gti uses the nix-fleet-hosts modules/dns.nix, not this one",
+	"ufw.nix":     "gti uses the nix-fleet-hosts modules/firewall.nix instead",
 }
 
 // TestNoUnexplainedUnimportedModules fails when a module is imported by nothing
@@ -85,14 +86,33 @@ func TestNoUnexplainedUnimportedModules(t *testing.T) {
 	}
 }
 
-// collectImports returns every module filename imported by a host file or by
-// another module.
+// hostsRepo is the nix-fleet-hosts checkout that holds the host files:
+// $NIXFLEET_HOSTS_DIR, or the sibling directory ../nix-fleet-hosts.
+func hostsRepo() string {
+	if d := os.Getenv("NIXFLEET_HOSTS_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(repoRoot, "..", "nix-fleet-hosts")
+}
+
+// collectImports returns every module filename imported by a host file in
+// nix-fleet-hosts or by another module here.
 func collectImports(t *testing.T) map[string]bool {
 	t.Helper()
 
+	hosts := hostsRepo()
+	if _, err := os.Stat(filepath.Join(hosts, "hosts")); err != nil {
+		// ponytail: CI has only this repo; the check runs where both are checked out.
+		t.Skipf("no nix-fleet-hosts checkout at %s; set NIXFLEET_HOSTS_DIR", hosts)
+	}
 	imported := map[string]bool{}
-	for _, pattern := range []string{"hosts/*.nix", "hosts/*/*.nix", "modules/*.nix", "netboot/*.nix"} {
-		files, err := filepath.Glob(filepath.Join(repoRoot, pattern))
+	for pattern, importRe := range map[string]*regexp.Regexp{
+		filepath.Join(hosts, "hosts/*.nix"):      hostImportRe,
+		filepath.Join(hosts, "hosts/*/*.nix"):    hostImportRe,
+		filepath.Join(repoRoot, "modules/*.nix"): localImportRe,
+		filepath.Join(repoRoot, "netboot/*.nix"): localImportRe,
+	} {
+		files, err := filepath.Glob(pattern)
 		if err != nil {
 			t.Fatalf("glob %s: %v", pattern, err)
 		}

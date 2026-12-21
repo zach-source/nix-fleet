@@ -10,16 +10,35 @@
   mkNixFleetConfiguration,
   mkDarwinFleetConfiguration,
   mkNixOSFleetConfiguration,
-  hostConfigs,
-  hostConfigsDarwin,
+  # Names of this flake's outputs, to check that no host configuration is here.
+  flakeOutputNames,
 }:
 
 let
-  # The text of a unit as a real host in nixfleetConfigurations declares it.
-  # Asserting against the shipped hosts rather than a synthetic one is the
-  # point for module-level fixes: the bug was always "the host we deploy is
-  # missing this", not "the option cannot express it".
-  unitText = host: unit: hostConfigs.${host}.config.nixfleet.systemd.units.${unit}.text;
+  # Fixture hosts. The real hosts live in zach-source/nix-fleet-hosts; these
+  # turn on the same modules so that the compiled units can be checked here.
+  fixtures = {
+    # The head node (rank 0) of a DGX Spark pair: it gets the service units.
+    spark-head = mkNixFleetConfiguration {
+      system = "aarch64-linux";
+      modules = [
+        ../modules/dspark-dsv4.nix
+        ../modules/dspark-glm53.nix
+        (import ./fixtures/spark-dsv4.nix { nodeRank = 0; })
+        (import ./fixtures/spark-glm53.nix { nodeRank = 0; })
+        {
+          nixfleet.host = {
+            name = "spark-head";
+            base = "dgx";
+            addr = "127.0.0.1";
+          };
+        }
+      ];
+    };
+  };
+
+  # The text of a unit as a fixture host declares it.
+  unitText = host: unit: fixtures.${host}.config.nixfleet.systemd.units.${unit}.text;
 
   # Compile a throwaway Ubuntu host from `modules` and hand back the text of
   # its activation script.
@@ -163,9 +182,9 @@ let
 
   # --- boot-time DNS wait (dsv4) -------------------------------------------
   #
-  # dgx-spark-1 is the head, so it is the host that gets the service units.
-  dsv4Unit = unitText "dgx-spark-1" "dspark-dsv4.service";
-  glm53Unit = unitText "dgx-spark-1" "glm53-flash.service";
+  # The head node is the host that gets the service units.
+  dsv4Unit = unitText "spark-head" "dspark-dsv4.service";
+  glm53Unit = unitText "spark-head" "glm53-flash.service";
 
   dnsWaitFor = host: "until getent hosts ${host} >/dev/null 2>&1; do sleep 2; done";
 
@@ -334,7 +353,7 @@ in
 
   # Portable: needs no nix-darwin, so it runs in CI (linux) too.
   darwin-base-is-declarable = mkCheck "darwin-base-is-declarable" {
-    # `darwin` was missing from the enum, so hosts/mac-1.nix could not be
+    # `darwin` was missing from the enum, so a darwin host (mac-1) could not be
     # evaluated by anything — the base the Go side has always had a case for
     # was not expressible in a host config.
     # Reading the option back is the test: the enum rejecting "darwin" is an
@@ -363,8 +382,23 @@ in
     # etc translation passed a null `source` to an option typed as an absolute
     # path. Each one was a hard eval error, so no darwin host had ever been
     # built.
-    "the shipped darwin host evaluates" =
-      lib.isString hostConfigsDarwin.mac-1.system.drvPath && hostConfigsDarwin.mac-1.system.drvPath != "";
+    "a fixture darwin host evaluates" =
+      let
+        drv =
+          (mkDarwinFleetConfiguration {
+            modules = [
+              {
+                nixfleet.host = {
+                  name = "test-mac";
+                  base = "darwin";
+                  addr = "127.0.0.1";
+                };
+                system.stateVersion = 4;
+              }
+            ];
+          }).system.drvPath;
+      in
+      lib.isString drv && drv != "";
 
     "a minimal darwin host raises no assertions" = darwinFailures [ ] == [ ];
   };
@@ -507,7 +541,7 @@ in
           (mkNixFleetConfiguration {
             modules = [
               ../modules/dspark-dsv4.nix
-              (import ../hosts/dgx-spark-dsv4.nix { nodeRank = 0; })
+              (import ./fixtures/spark-dsv4.nix { nodeRank = 0; })
               {
                 nixfleet.host = {
                   name = "mirror-host";
@@ -611,12 +645,14 @@ in
       hasSubstring pullOffScript "SELF_UNIT=" && hasSubstring pullOffScript ''"$unit" = "$SELF_UNIT"'';
   };
 
-  # gti's host config moved to the companion repo, zach-source/nix-fleet-hosts
-  # (hosts/gti.nix there, merged in nix-fleet-hosts#295).
-  # This repo must not grow a new nixfleetConfigurations.gti entry.
-  # Two repos applying gti's config would race: whichever runs last wins.
-  gti-owned-by-nix-fleet-hosts = mkCheck "gti-owned-by-nix-fleet-hosts" {
-    "gti is not a nixfleetConfigurations entry here" = !(hostConfigs ? gti);
+  # Host configurations live in zach-source/nix-fleet-hosts (gti moved in
+  # nix-fleet-hosts#295, all other hosts on 2026-12-20). This repo is the
+  # program and must not grow host outputs again. Two repos applying one
+  # host's config would race: whichever runs last wins.
+  hosts-owned-by-nix-fleet-hosts = mkCheck "hosts-owned-by-nix-fleet-hosts" {
+    "no nixfleetConfigurations here" = !(lib.elem "nixfleetConfigurations" flakeOutputNames);
+    "no darwinConfigurations here" = !(lib.elem "darwinConfigurations" flakeOutputNames);
+    "no installerConfigs here" = !(lib.elem "installerConfigs" flakeOutputNames);
   };
 
   hooks-preactivate-runs = mkCheck "hooks-preactivate-runs" {

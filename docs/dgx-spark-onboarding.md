@@ -2,6 +2,10 @@
 
 Getting a Spark from "unboxed" to "managed by `nixfleet apply`".
 
+> The host files, `inventory/fleet.yaml` and the `nix eval .#…` commands below
+> are in [nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts),
+> not in this repo.
+
 A Spark is managed exactly like an Ubuntu host — same apt, systemd and
 filesystem layout — with two differences that shape this whole procedure:
 
