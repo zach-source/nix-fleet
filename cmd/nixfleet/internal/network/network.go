@@ -136,7 +136,7 @@ func httpClient(cfg Config) (*http.Client, error) {
 		Jar:     jar,
 		// Never replay credentials at a redirect target.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport:     &http.Transport{TLSClientConfig: tlsConfig},
+		Transport:     &http.Transport{TLSClientConfig: tlsConfig, Proxy: http.ProxyFromEnvironment},
 	}, nil
 }
 
