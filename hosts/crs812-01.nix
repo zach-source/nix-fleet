@@ -17,7 +17,8 @@
     vendor = "routeros";
     host = "192.168.3.20";
     user = "nixfleet";
-    # ponytail: self-signed certificate until the Fleet CA v2 certificate is in; then set caFile + verifyTLS.
-    verifyTLS = false;
+    # The switch certificate comes from the Fleet CA v2 gateway intermediate (IP SAN).
+    verifyTLS = true;
+    caFile = "${../pki/fleet-root-ca-v2.crt}";
   };
 }
