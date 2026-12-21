@@ -331,13 +331,6 @@
         znas = mkNixFleetConfiguration {
           modules = [ ./hosts/znas.nix ];
         };
-        # MikroTik switches — managed via the RouterOS REST API (Model B).
-        crs812-01 = mkNixFleetConfiguration {
-          modules = [ ./hosts/crs812-01.nix ];
-        };
-        crs520-01 = mkNixFleetConfiguration {
-          modules = [ ./hosts/crs520-01.nix ];
-        };
       };
 
       # macOS hosts. `nixfleet apply` resolves a darwin host as
