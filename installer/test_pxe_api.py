@@ -110,11 +110,12 @@ def test_recovery_seed_only_when_served():
         pxe_api.BOOT_DIR = f"{root}/boot"
         try:
             rec = pxe_api.build_recovery_config(MAC)["cmdline"]
-            assert "ds=nocloud-net" not in rec, rec
+            assert "cloud-config-url" not in rec, rec
             Path(root, "recovery").mkdir()
             Path(root, "recovery", "user-data").write_text("#cloud-config\n")
             rec = pxe_api.build_recovery_config(MAC)["cmdline"]
-            assert f"ds=nocloud-net\\;s={pxe_api.INSTALLER_URL}/recovery/ " in rec, rec
+            assert f"cloud-config-url={pxe_api.INSTALLER_URL}/recovery/user-data " in rec, rec
+            assert ";" not in rec and "\\" not in rec, rec
             assert "autoinstall" not in rec, rec
         finally:
             pxe_api.BOOT_DIR = old
