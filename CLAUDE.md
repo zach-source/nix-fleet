@@ -29,6 +29,19 @@ git pull
 - Don't commit on `main` directly for larger work — branch first (`git switch -c feature/x`), then open a PR.
 - Tags use git directly: `git tag v0.x.x && git push origin v0.x.x`.
 
+## Repository Boundary
+
+This repository is the **program**. Host configurations live in
+[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts)
+(local `~/repos/workspaces/nix-fleet-hosts`). Its flake takes `nixfleet` as an
+input and calls `nixfleet.lib.mkNixFleetConfiguration`.
+
+- Do not add a host file, inventory, host secret or host certificate here.
+- A host that needs a new module: merge the module here first. Then update the
+  `nixfleet` input in nix-fleet-hosts and add the host there.
+- Run the CLI against the fleet with `--flake <path-to-nix-fleet-hosts>`.
+- The full rules are in `.service-context/constitutions/`.
+
 ## Project Structure
 
 ```
@@ -170,8 +183,10 @@ Mock SSH client available in `ssh/mock.go` for testing.
 
 ## Nix Integration
 
-Host configs are evaluated with:
+Host configs are in nix-fleet-hosts (see Repository Boundary). Evaluate one
+there:
 ```bash
+cd ~/repos/workspaces/nix-fleet-hosts
 nix eval .#nixfleetConfigurations.{hostname} --json
 ```
 

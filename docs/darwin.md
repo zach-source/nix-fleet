@@ -4,7 +4,8 @@ NixFleet deploys to macOS through [nix-darwin](https://github.com/LnL7/nix-darwi
 Support is real but **narrower than Ubuntu's**, and the gaps are refused at
 evaluation time rather than silently dropped.
 
-Declare the host in `flake.nix` under `darwinConfigurations`, not
+Declare the host in the nix-fleet-hosts `flake.nix` under
+`darwinConfigurations` (with `nixfleet.lib.mkDarwinFleetConfiguration`), not
 `nixfleetConfigurations`:
 
 ```nix
