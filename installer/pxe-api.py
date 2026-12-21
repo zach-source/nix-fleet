@@ -119,14 +119,18 @@ def build_recovery_config(mac):
 def recovery_seed_arg():
     """The NoCloud seed for recovery, when the installer serves one.
 
-    The seed (recovery/user-data next to boot/) only adds SSH keys to the live
-    `installer` user. It has no `autoinstall:` section, so it never installs.
-    Without it, the live system accepts only the random console password.
+    The seed (recovery/user-data next to boot/) is a #cloud-config with SSH
+    keys. It has no `autoinstall:` section, so it never installs. Without it,
+    the live system accepts only the random console password.
+
+    cloud-config-url, not ds=nocloud-net\\;s=: cloud-init does not match the
+    backslash form, and iPXE can split a plain ";" as a command separator.
+    Proved on hs-1/3/4 2026-12-21 (Cloud-Init/26.1 fetched the seed).
     """
     seed = Path(BOOT_DIR).parent / "recovery" / "user-data"
     if not seed.is_file():
         return ""
-    return f"ds=nocloud-net\\;s={INSTALLER_URL}/recovery/ "
+    return f"cloud-config-url={INSTALLER_URL}/recovery/user-data "
 
 
 def build_dgx_spark_config(target):
