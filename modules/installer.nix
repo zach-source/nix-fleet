@@ -115,6 +115,12 @@ in
         owner = "root";
         group = "root";
       };
+      # NoCloud seed for recovery boots (SSH keys only), see pxe-api.py.
+      "${cfg.artifactsPath}/recovery" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+      };
       "/var/cache/nixfleet" = {
         mode = "0755";
         owner = "root";
@@ -250,6 +256,12 @@ in
           if [ -d "$RESULT/common" ]; then
             cp -L "$RESULT/common/"* "$DEST/common/"
             echo "  Updated common scripts"
+          fi
+
+          # Copy the recovery seed (SSH keys for the live installer user)
+          if [ -d "$RESULT/recovery" ]; then
+            cp -L "$RESULT/recovery/"* "$DEST/recovery/"
+            echo "  Updated recovery seed"
           fi
 
           # Copy per-host configs

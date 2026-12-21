@@ -110,9 +110,23 @@ def build_recovery_config(mac):
             f"root=/dev/ram0 ramdisk_size=1500000 "
             f"ip=dhcp {bootif(mac)} "
             f"url={INSTALLER_URL}/boot/{ISO_NAME} "
+            f"{recovery_seed_arg()}"
             "---"
         ),
     }
+
+
+def recovery_seed_arg():
+    """The NoCloud seed for recovery, when the installer serves one.
+
+    The seed (recovery/user-data next to boot/) only adds SSH keys to the live
+    `installer` user. It has no `autoinstall:` section, so it never installs.
+    Without it, the live system accepts only the random console password.
+    """
+    seed = Path(BOOT_DIR).parent / "recovery" / "user-data"
+    if not seed.is_file():
+        return ""
+    return f"ds=nocloud-net\\;s={INSTALLER_URL}/recovery/ "
 
 
 def build_dgx_spark_config(target):
