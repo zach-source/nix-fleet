@@ -101,6 +101,25 @@ def test_recovery_boots_the_iso_without_autoinstall():
     assert "autoinstall" not in rec["cmdline"], rec
 
 
+def test_recovery_seed_only_when_served():
+    """Recovery adds the NoCloud seed only if recovery/user-data exists."""
+    import tempfile
+
+    old = pxe_api.BOOT_DIR
+    with tempfile.TemporaryDirectory() as root:
+        pxe_api.BOOT_DIR = f"{root}/boot"
+        try:
+            rec = pxe_api.build_recovery_config(MAC)["cmdline"]
+            assert "ds=nocloud-net" not in rec, rec
+            Path(root, "recovery").mkdir()
+            Path(root, "recovery", "user-data").write_text("#cloud-config\n")
+            rec = pxe_api.build_recovery_config(MAC)["cmdline"]
+            assert f"ds=nocloud-net\\;s={pxe_api.INSTALLER_URL}/recovery/ " in rec, rec
+            assert "autoinstall" not in rec, rec
+        finally:
+            pxe_api.BOOT_DIR = old
+
+
 def test_ubuntu_modes_pin_dhcp_to_boot_nic():
     """casper must DHCP only on the PXE NIC, not keep the first lease of any NIC."""
     for cfg in (
