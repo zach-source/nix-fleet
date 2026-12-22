@@ -58,7 +58,7 @@ func TestRouterOSFetch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(body))
+		_, _ = w.Write([]byte(body))
 	}))
 	cfg.HTTPS = false
 
@@ -102,7 +102,7 @@ func TestUniFiFetch(t *testing.T) {
 		}
 		if c, err := r.Cookie("TOKEN"); err != nil || c.Value != "t" {
 			w.WriteHeader(http.StatusUnauthorized)
-			w.Write([]byte(`{"meta":{"rc":"error","msg":"api.err.LoginRequired"}}`))
+			_, _ = w.Write([]byte(`{"meta":{"rc":"error","msg":"api.err.LoginRequired"}}`))
 			return
 		}
 		body, found := fixtures[r.URL.Path]
@@ -110,7 +110,7 @@ func TestUniFiFetch(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write([]byte(body))
+		_, _ = w.Write([]byte(body))
 	}))
 
 	got := fetch(t, cfg)
