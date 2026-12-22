@@ -67,9 +67,10 @@ let
       } ${scratchSpec}"
       (scratchDataset "ate" "/var/lib/ate")
     ]
-    ++ lib.optional (hasScratch && cfg.scratchForController) (
-      scratchDataset "containerd" "/var/lib/k0s/containerd"
-    )
+    ++ lib.optionals (hasScratch && cfg.scratchForController) [
+      (scratchDataset "containerd" "/var/lib/k0s/containerd")
+      (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
+    ]
   );
 
   # Refuse a mountpoint that holds data: a mount there hides the data.
@@ -118,12 +119,12 @@ in
       default = false;
       description = ''
         Set this on a k0s controller. The scratch pool then holds only
-        /var/lib/k0s/containerd and /var/lib/ate. /var/lib/k0s stays on the
-        system disks, because it holds etcd, and a mount there hides it. k0s
+        /var/lib/k0s/containerd, /var/lib/k0s/kubelet/pods (emptyDir) and
+        /var/lib/ate. The rest of /var/lib/k0s stays on the system disks, because it holds etcd, and a mount there hides it. k0s
         also starts if the scratch pool fails, so that etcd keeps its quorum.
 
-        The pool service refuses a /var/lib/k0s/containerd that has files. To
-        convert a running controller, first stop k0s and move that directory.
+        The pool service refuses a directory that has files. To convert a
+        running controller, first stop k0s and move these directories.
       '';
     };
 
@@ -166,7 +167,10 @@ in
       lib.genAttrs
         (
           if cfg.scratchForController then
-            [ "/etc/systemd/system/k0scontroller.service.d/10-hyperscale-zpool.conf" ]
+            [
+              "/etc/systemd/system/k0scontroller.service.d/10-hyperscale-zpool.conf"
+              "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
+            ]
           else
             [
               "/etc/systemd/system/k0sworker.service.d/10-hyperscale-zpool.conf"
