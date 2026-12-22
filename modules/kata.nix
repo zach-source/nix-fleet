@@ -1,0 +1,92 @@
+# NixFleet Kata Containers module
+#
+# Adds the containerd runtime `kata`: each pod runs in its own QEMU/KVM VM with
+# its own kernel. Use it for work that needs a privileged container, such as CI
+# jobs with Docker, on a host that must stay protected. Pods select it with a
+# RuntimeClass that has the handler `kata`.
+#
+# - The VM size comes from the pod limits (static_sandbox_resource_mgmt). Set
+#   limits on the pod, or the VM gets only the default 2 GiB.
+# - Each emptyDir is an ext4 disk in the VM (emptydir_mode = block-plain), so
+#   Docker can use overlay2 on it. virtiofs cannot do that.
+# - A privileged container gets only the devices of the VM, not of the host.
+#
+# QEMU finds its firmware below /opt/kata, which is a link to the Nix store.
+# k0s sees the new file in containerd.d and restarts containerd. Pods continue.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+
+let
+  cfg = config.nixfleet.modules.kata;
+  version = "4.5.0";
+
+  # The upstream binaries are static. Keep only the files that QEMU needs.
+  kata = pkgs.stdenvNoCC.mkDerivation {
+    pname = "kata-static-qemu";
+    inherit version;
+    src = pkgs.fetchurl {
+      url = "https://github.com/kata-containers/kata-containers/releases/download/${version}/kata-static-${version}-amd64.tar.zst";
+      sha256 = "959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad";
+    };
+    nativeBuildInputs = [ pkgs.zstd ];
+    dontUnpack = true;
+    dontFixup = true;
+    installPhase = ''
+      mkdir x && tar --zstd -xf $src -C x
+      cd x/opt/kata
+      mkdir -p $out/bin $out/libexec $out/runtime-rs/bin $out/share/kata-containers
+      cp bin/qemu-system-x86_64 $out/bin/
+      cp libexec/virtiofsd $out/libexec/
+      cp runtime-rs/bin/containerd-shim-kata-v2 $out/runtime-rs/bin/
+      cp -r share/kata-qemu $out/share/
+      cp -L share/kata-containers/vmlinux.container share/kata-containers/kata-containers.img \
+        $out/share/kata-containers/
+      sed 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
+        share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml > $out/kata.toml
+      grep -q '^emptydir_mode = "block-plain"' $out/kata.toml
+      grep -q '^static_sandbox_resource_mgmt = true' $out/kata.toml
+    '';
+  };
+in
+{
+  options.nixfleet.modules.kata.enable =
+    lib.mkEnableOption "the containerd runtime `kata` (one VM for each pod)";
+
+  config = lib.mkIf cfg.enable {
+    nixfleet.hooks.preActivate = ''
+      # --- Kata Containers (NixFleet kata module) ---
+      if [ -e /opt/kata ] && [ ! -L /opt/kata ]; then
+        echo "kata: /opt/kata is not a link, remove it by hand" >&2
+        exit 1
+      fi
+      ln -sfn ${kata} /opt/kata
+    '';
+
+    nixfleet.files."/etc/k0s/containerd.d/kata.toml" = {
+      mode = "0644";
+      owner = "root";
+      group = "root";
+      text = ''
+        # Managed by NixFleet: modules/kata.nix (${kata})
+        version = 3
+
+        [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.kata]
+          runtime_type = "io.containerd.kata.v2"
+          runtime_path = "/opt/kata/runtime-rs/bin/containerd-shim-kata-v2"
+          privileged_without_host_devices = true
+          [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.kata.options]
+            ConfigPath = "/opt/kata/kata.toml"
+      '';
+    };
+
+    nixfleet.healthChecks.kata = {
+      type = "command";
+      command = "test -w /dev/kvm && test -x /opt/kata/runtime-rs/bin/containerd-shim-kata-v2";
+      timeout = 5;
+    };
+  };
+}

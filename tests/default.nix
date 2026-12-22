@@ -774,10 +774,29 @@ in
         hasSubstring controller "scratch none mirror" && !(hasSubstring controller "scratch /var/lib/k0s ");
       "a controller gets containerd on scratch, and refuses a directory with data" =
         hasSubstring controller "test ! -e /var/lib/k0s/containerd && zfs create -o mountpoint=/var/lib/k0s/containerd";
+      "a controller gets the pod volumes on scratch, away from etcd" =
+        hasSubstring controller "zfs create -o mountpoint=/var/lib/k0s/kubelet/pods scratch/pods";
       "a failed scratch pool does not stop etcd" =
         hasSubstring dropInText "Wants=nixfleet-hyperscale-zpool" && !(hasSubstring dropInText "Requires=");
       "a worker keeps scratch on /var/lib/k0s" =
         hasSubstring (pool (host false)) "scratch /var/lib/k0s mirror" && !((host false).files ? ${dropIn});
+    }
+  );
+
+  kata-runtime = mkCheck "kata-runtime" (
+    let
+      modules = [
+        ../modules/kata.nix
+        { nixfleet.modules.kata.enable = true; }
+      ];
+      dropIn = (ubuntuConfig modules).files."/etc/k0s/containerd.d/kata.toml".text;
+    in
+    {
+      "a privileged pod gets no host devices" =
+        hasSubstring dropIn "privileged_without_host_devices = true";
+      "/opt/kata exists before k0s reads the runtime file" =
+        occursBefore (ubuntuActivation modules) "/opt/kata\n"
+          "/etc/k0s/containerd.d/kata.toml";
     }
   );
 
