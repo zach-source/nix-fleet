@@ -76,16 +76,19 @@ let
     ++ lib.optionals (hasScratch && cfg.scratchForController) [
       (scratchDataset "containerd" "/var/lib/k0s/containerd")
       (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
+    ]
+    # A worker that already has pods keeps them in the top dataset. That is not an
+    # error, because k0sworker requires this service. To convert it, stop k0s and
+    # move the directory away.
+    ++ lib.optionals (hasScratch && !cfg.scratchForController) [
+      (lib.replaceStrings [ "ExecStart=" ] [ "ExecStart=-" ] (
+        scratchDataset "pods" "/var/lib/k0s/kubelet/pods"
+      ))
+    ]
+    ++ lib.optionals hasScratch [
       # Pod volumes are throwaway data. A flush to the disk pair takes 6 to 13 ms,
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
-    ]
-    # On a worker, the pod volumes are in the top dataset, with images and kubelet
-    # data. All of it can be made again. After a power loss, ZFS has the state of
-    # some seconds before, without damage.
-    ++ lib.optionals (hasScratch && !cfg.scratchForController) [
-      "ExecStart=-/sbin/zfs set sync=standard scratch/ate"
-      "ExecStart=-/sbin/zfs set sync=disabled scratch"
     ]
     # Last, so that a failure here does not keep the scratch pool away.
     ++ lib.optional (
