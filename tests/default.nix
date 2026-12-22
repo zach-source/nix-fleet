@@ -776,6 +776,9 @@ in
         hasSubstring controller "test ! -e /var/lib/k0s/containerd && zfs create -o mountpoint=/var/lib/k0s/containerd";
       "a controller gets the pod volumes on scratch, away from etcd" =
         hasSubstring controller "zfs create -o mountpoint=/var/lib/k0s/kubelet/pods scratch/pods";
+      "only the throwaway pod volumes skip disk flushes" =
+        hasSubstring controller "zfs set sync=disabled scratch/pods"
+        && !(hasSubstring (pool (host false)) "sync=disabled");
       "a failed scratch pool does not stop etcd" =
         hasSubstring dropInText "Wants=nixfleet-hyperscale-zpool" && !(hasSubstring dropInText "Requires=");
       "a worker keeps scratch on /var/lib/k0s" =
