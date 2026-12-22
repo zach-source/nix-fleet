@@ -746,6 +746,41 @@ in
         touch $out
       '';
 
+  hyperscale-scratch-controller = mkCheck "hyperscale-scratch-controller" (
+    let
+      host =
+        forController:
+        ubuntuConfig [
+          ../modules/hyperscale.nix
+          ../modules/k0s.nix
+          {
+            nixfleet.modules.hyperscale = {
+              enable = true;
+              scratchForController = forController;
+              scratchMirror = [
+                "/dev/disk/by-id/wwn-0xA"
+                "/dev/disk/by-id/wwn-0xB"
+              ];
+            };
+          }
+        ];
+      pool = h: h.systemd.units."nixfleet-hyperscale-zpool.service".text;
+      controller = pool (host true);
+      dropIn = "/etc/systemd/system/k0scontroller.service.d/10-hyperscale-zpool.conf";
+      dropInText = (host true).files.${dropIn}.text;
+    in
+    {
+      "a controller never mounts scratch over /var/lib/k0s, which holds etcd" =
+        hasSubstring controller "scratch none mirror" && !(hasSubstring controller "scratch /var/lib/k0s ");
+      "a controller gets containerd on scratch, and refuses a directory with data" =
+        hasSubstring controller "test ! -e /var/lib/k0s/containerd && zfs create -o mountpoint=/var/lib/k0s/containerd";
+      "a failed scratch pool does not stop etcd" =
+        hasSubstring dropInText "Wants=nixfleet-hyperscale-zpool" && !(hasSubstring dropInText "Requires=");
+      "a worker keeps scratch on /var/lib/k0s" =
+        hasSubstring (pool (host false)) "scratch /var/lib/k0s mirror" && !((host false).files ? ${dropIn});
+    }
+  );
+
   k0s-backup-units = mkCheck "k0s-backup-units" (
     let
       units =

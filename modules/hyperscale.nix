@@ -62,10 +62,20 @@ let
   execStarts = lib.concatStringsSep "\n" (
     lib.optional hasLinstor "ExecStart=${script} linstor none ${linstorSpec}"
     ++ lib.optionals hasScratch [
-      "ExecStart=${script} scratch /var/lib/k0s ${scratchSpec}"
-      "ExecStart=/bin/sh -c 'zfs list -H scratch/ate >/dev/null 2>&1 || zfs create -o mountpoint=/var/lib/ate scratch/ate'"
+      "ExecStart=${script} scratch ${
+        if cfg.scratchForController then "none" else "/var/lib/k0s"
+      } ${scratchSpec}"
+      (scratchDataset "ate" "/var/lib/ate")
     ]
+    ++ lib.optional (hasScratch && cfg.scratchForController) (
+      scratchDataset "containerd" "/var/lib/k0s/containerd"
+    )
   );
+
+  # Refuse a mountpoint that holds data: a mount there hides the data.
+  scratchDataset =
+    name: mountpoint:
+    "ExecStart=/bin/sh -c 'zfs list -H scratch/${name} >/dev/null 2>&1 || { rmdir ${mountpoint} 2>/dev/null; test ! -e ${mountpoint} && zfs create -o mountpoint=${mountpoint} scratch/${name}; }'";
 in
 {
   options.nixfleet.modules.hyperscale = {
@@ -100,6 +110,20 @@ in
         at /var/lib/k0s (container images, emptyDir and kubelet data). Empty
         creates nothing. Disks with any existing signature are refused,
         never wiped.
+      '';
+    };
+
+    scratchForController = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Set this on a k0s controller. The scratch pool then holds only
+        /var/lib/k0s/containerd and /var/lib/ate. /var/lib/k0s stays on the
+        system disks, because it holds etcd, and a mount there hides it. k0s
+        also starts if the scratch pool fails, so that etcd keeps its quorum.
+
+        The pool service refuses a /var/lib/k0s/containerd that has files. To
+        convert a running controller, first stop k0s and move that directory.
       '';
     };
 
@@ -140,10 +164,15 @@ in
     # drop-ins also order a first activation.
     // lib.optionalAttrs hasScratch (
       lib.genAttrs
-        [
-          "/etc/systemd/system/k0sworker.service.d/10-hyperscale-zpool.conf"
-          "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
-        ]
+        (
+          if cfg.scratchForController then
+            [ "/etc/systemd/system/k0scontroller.service.d/10-hyperscale-zpool.conf" ]
+          else
+            [
+              "/etc/systemd/system/k0sworker.service.d/10-hyperscale-zpool.conf"
+              "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
+            ]
+        )
         (_: {
           mode = "0644";
           owner = "root";
@@ -151,7 +180,7 @@ in
           text = ''
             # Managed by NixFleet hyperscale module
             [Unit]
-            Requires=nixfleet-hyperscale-zpool.service
+            ${if cfg.scratchForController then "Wants" else "Requires"}=nixfleet-hyperscale-zpool.service
             After=nixfleet-hyperscale-zpool.service
           '';
         })
@@ -210,7 +239,7 @@ in
           Description=Create ZFS pools (linstor, scratch) on hyperscale data disks
           After=local-fs.target systemd-udev-settle.service zfs-import.target
           # The pools must exist before the kubelet starts.
-          Before=k0sworker.service
+          Before=k0sworker.service k0scontroller.service
 
           [Service]
           Type=oneshot
