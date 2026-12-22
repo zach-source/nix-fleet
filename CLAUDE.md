@@ -212,9 +212,10 @@ NixFleet uses [Semantic Versioning](https://semver.org/):
 - **PATCH**: Bug fixes, backward compatible
 
 ### Current Version
-- **v0.1.5** - k0s & PKI release (2025-12-26)
+- **v0.2.0** - Hyperscale hosts, network and Synology backends (2026-12-22)
 
 ### Changelog
+- **v0.2.0**: `nixfleet network status`, `nixfleet synology`, `os-update release-upgrade`, `nix update`, `state adopt`, `--verify-deploy`, mutation lock, API job limits; modules for Kata, hyperscale storage, k0s backup and the control-plane guard. Breaking: the fleet hosts moved to nix-fleet-hosts (use `--flake`), and `scratchMirror` is now `scratchMirrors`
 - **v0.1.5**: k0s Kubernetes support, Fleet PKI, Gateway API, resource reconciliation
 - **v0.1.4**: NixOS support, Darwin improvements
 - **v0.1.3**: Pull mode enhancements
