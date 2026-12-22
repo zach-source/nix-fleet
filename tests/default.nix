@@ -40,9 +40,8 @@ let
   # The text of a unit as a fixture host declares it.
   unitText = host: unit: fixtures.${host}.config.nixfleet.systemd.units.${unit}.text;
 
-  # Compile a throwaway Ubuntu host from `modules` and hand back the text of
-  # its activation script.
-  ubuntuActivation =
+  # Compile a throwaway Ubuntu host from `modules`.
+  ubuntuConfig =
     modules:
     (mkNixFleetConfiguration {
       modules = [
@@ -55,7 +54,10 @@ let
         }
       ]
       ++ modules;
-    }).config.nixfleet.ubuntu.system.activateScript.text;
+    }).config.nixfleet;
+
+  # The text of that host's activation script.
+  ubuntuActivation = modules: (ubuntuConfig modules).ubuntu.system.activateScript.text;
 
   # A check that passes when every (label, predicate) pair holds. Failures name
   # the labels that did not hold, which is the whole value of doing this in a
@@ -723,6 +725,52 @@ in
     bash ${../modules/control-plane-guard}/guard_test.sh
     touch $out
   '';
+
+  profile-directory-before-profile = mkCheck "profile-directory-before-profile" {
+    # nix-env --set fails when the directory is absent (first apply on a host).
+    "the profile directory exists before nix-env sets the profile" = occursBefore (ubuntuActivation
+      [ ]
+    ) ''mkdir -p "$NIXFLEET_ROOT"'' ''nix-env --profile "$SYSTEM_LINK" --set'';
+  };
+
+  k0s-backup-behaviour =
+    pkgs.runCommand "k0s-backup-behaviour"
+      {
+        nativeBuildInputs = [
+          pkgs.age
+          pkgs.hostname
+        ];
+      }
+      ''
+        bash ${../modules/k0s-backup}/backup_test.sh
+        touch $out
+      '';
+
+  k0s-backup-units = mkCheck "k0s-backup-units" (
+    let
+      units =
+        (ubuntuConfig [
+          ../modules/k0s-backup.nix
+          {
+            nixfleet.k0sBackup = {
+              enable = true;
+              nfs = "192.0.2.10:/backup";
+              recipients = [ "age1example" ];
+              onCalendar = "*-*-* 10:00:00 UTC";
+            };
+          }
+        ]).systemd.units;
+    in
+    {
+      "the timer has the schedule and is enabled" =
+        units."nixfleet-k0s-backup.timer".enabled
+        && hasSubstring units."nixfleet-k0s-backup.timer".text "OnCalendar=*-*-* 10:00:00 UTC";
+      "an apply does not start the backup itself" = !units."nixfleet-k0s-backup.service".enabled;
+      "the NAS mount and the plain archive are private to the service" =
+        hasSubstring units."nixfleet-k0s-backup.service".text "PrivateMounts=yes"
+        && hasSubstring units."nixfleet-k0s-backup.service".text "PrivateTmp=yes";
+    }
+  );
 
   hooks-empty-by-default = mkCheck "hooks-empty-by-default" {
     # An unset hook must not emit a hook block at all. Guards against a fix
