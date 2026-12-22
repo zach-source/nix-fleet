@@ -757,9 +757,11 @@ in
             nixfleet.modules.hyperscale = {
               enable = true;
               scratchForController = forController;
-              scratchMirror = [
-                "/dev/disk/by-id/wwn-0xA"
-                "/dev/disk/by-id/wwn-0xB"
+              scratchMirrors = [
+                [
+                  "/dev/disk/by-id/wwn-0xA"
+                  "/dev/disk/by-id/wwn-0xB"
+                ]
               ];
             };
           }
@@ -803,9 +805,11 @@ in
                   "/dev/disk/by-id/wwn-0xB"
                 ]
               ];
-              scratchMirror = [
-                "/dev/disk/by-id/wwn-0xC"
-                "/dev/disk/by-id/wwn-0xD"
+              scratchMirrors = [
+                [
+                  "/dev/disk/by-id/wwn-0xC"
+                  "/dev/disk/by-id/wwn-0xD"
+                ]
               ];
             };
           }
