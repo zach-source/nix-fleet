@@ -1,5 +1,26 @@
 {
   "nodes": {
+    "flake-parts": {
+      "inputs": {
+        "nixpkgs-lib": [
+          "nix-hermetic",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1793576659,
+        "narHash": "sha256-V1h85lUaJBQoHFrB2vpXZOE0Ju1MYSnIpsehoVZYlDo=",
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "rev": "ea2630b7470978622c7689a1ff75d2b389175399",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hercules-ci",
+        "repo": "flake-parts",
+        "type": "github"
+      }
+    },
     "flake-utils": {
       "inputs": {
         "systems": "systems"
@@ -35,6 +56,27 @@
       "original": {
         "owner": "LnL7",
         "repo": "nix-darwin",
+        "type": "github"
+      }
+    },
+    "nix-hermetic": {
+      "inputs": {
+        "flake-parts": "flake-parts",
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1796258395,
+        "narHash": "sha256-xriAuStT19oxqodpBRqt+oeNCw+euMMQmvRp8TvEkfk=",
+        "owner": "zach-source",
+        "repo": "nix-hermetic",
+        "rev": "d1221265db55b22bc6ed80c9fee8cc2f4840a042",
+        "type": "github"
+      },
+      "original": {
+        "owner": "zach-source",
+        "repo": "nix-hermetic",
         "type": "github"
       }
     },
@@ -78,6 +120,7 @@
       "inputs": {
         "flake-utils": "flake-utils",
         "nix-darwin": "nix-darwin",
+        "nix-hermetic": "nix-hermetic",
         "nix2container": "nix2container",
         "nixpkgs": "nixpkgs"
       }

@@ -657,6 +657,9 @@ let
     # agree. $SYSTEM_LINK/bin is unchanged either way — the system derivation
     # symlinks every packages binary into its own bin/.
     log "Installing system profile..."
+    # nix-env does not create this directory, so the first apply on a host that
+    # no NixFleet installer prepared failed here.
+    mkdir -p "$NIXFLEET_ROOT"
     nix-env --profile "$SYSTEM_LINK" --set "$SYSTEM_PATH"
 
     # Step 2: Create groups

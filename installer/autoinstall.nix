@@ -6,8 +6,8 @@
 # Usage:
 #   import ./installer/autoinstall.nix {
 #     inherit lib pkgs;
-#     hostConfig = nixfleetConfigurations.gtr.config;
-#     sshPubKey = builtins.readFile ../secrets/deploy.pub;
+#     hostConfig = nixfleetConfigurations.hs-1.config;   # host flake: nix-fleet-hosts
+#     sshPubKey = ./secrets/deploy.pub;                    # nix-fleet-hosts secrets/
 #     installerHost = "192.168.3.131";
 #     installerPort = 8889;
 #     luksPassphrase = "nixfleet-init-gtr";

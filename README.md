@@ -440,12 +440,13 @@ spec:
 └─────────────────────────────────────────────────────────────┘
 ```
 
-`gti`'s host config is managed in a companion repo:
-[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts)
-`hosts/gti.nix`. This repo still owns the `nixfleetSrc` modules that
-`gti` imports (`netboot-server.nix`, `installer.nix`, `dolt.nix`). See
-nixfleet-771 for the fate of `dns.nix` and `ufw.nix`, which `gti` no
-longer imports from here.
+All fleet host configs, the inventory and the per-host installer configs are
+in the companion repo
+[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts).
+That repo takes this flake as its `nixfleet` input. Its hosts import the
+modules here through `nixfleetSrc`, for example
+`"${nixfleetSrc}/modules/k0s.nix"`. This repo has no hosts of its own; the
+examples in `examples/` show the format.
 
 ## Development
 

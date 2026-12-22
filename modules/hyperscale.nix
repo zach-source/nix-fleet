@@ -9,7 +9,7 @@
 #   - zpool `linstor`: mirror vdevs of the data disks, no mountpoint.
 #     LINSTOR makes zvols in it. The LINSTOR storage pool is ZFS_THIN on
 #     zpool `linstor`.
-#   - zpool `scratch`: one mirror, mounted at /var/lib/k0s. It holds
+#   - zpool `scratch`: mirror vdevs, mounted at /var/lib/k0s. It holds
 #     container images, emptyDir data and kubelet data. Dataset scratch/ate
 #     is mounted at /var/lib/ate, the image and snapshot cache of the
 #     Agent Substrate atelet.
@@ -25,6 +25,7 @@
 #     satellite), piraeus.io/storage=true (gets a storage pool) and
 #     nixfleet.io/hyperscale=true (kubelet --node-labels, via k0s.nix
 #     extraKubeletArgs)
+#   - with linstorEncrypted, puts LUKS2 below the disks of zpool `linstor`
 #   - nixfleet-hyperscale-zpool.service creates each configured pool once.
 #     It imports a pool that exists on the disks but not on the host. It
 #     skips a pool that is already imported.
@@ -32,14 +33,15 @@
 # The pool service NEVER wipes anything. A listed disk that carries any
 # filesystem, RAID, LVM, ZFS or partition signature (wipefs -n / blkid) makes
 # the service fail before it touches any disk. Clear such a disk by hand
-# first. Adding disks later does not extend an existing pool.
+# first. Adding disks later does not extend an existing pool. Extend it by
+# hand (zpool add <pool> mirror <disk> <disk>), then add them to the list.
 #
 # Usage:
 #   imports = [ ../modules/hyperscale.nix ../modules/k0s.nix ];
 #   nixfleet.modules.hyperscale = {
 #     enable = true;
 #     linstorMirrors = [ [ "/dev/disk/by-id/wwn-0xA" "/dev/disk/by-id/wwn-0xB" ] ];
-#     scratchMirror = [ "/dev/disk/by-id/wwn-0xC" "/dev/disk/by-id/wwn-0xD" ];
+#     scratchMirrors = [ [ "/dev/disk/by-id/wwn-0xC" "/dev/disk/by-id/wwn-0xD" ] ];
 #   };
 {
   config,
@@ -52,20 +54,43 @@ let
   arcBytes = toString (cfg.arcMaxGiB * 1024 * 1024 * 1024);
 
   hasLinstor = cfg.linstorMirrors != [ ];
-  hasScratch = cfg.scratchMirror != [ ];
+  hasScratch = cfg.scratchMirrors != [ ];
   hasPools = hasLinstor || hasScratch;
 
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
-  linstorSpec = lib.escapeShellArgs (lib.concatMap (m: [ "mirror" ] ++ m) cfg.linstorMirrors);
-  scratchSpec = lib.escapeShellArgs ([ "mirror" ] ++ cfg.scratchMirror);
+  luksScript = "/usr/local/bin/nixfleet-hyperscale-luks";
+  linstorDisks = lib.concatLists cfg.linstorMirrors;
+  mapped = d: if cfg.linstorEncrypted then "/dev/mapper/linstor-${baseNameOf d}" else d;
+  linstorSpec = lib.escapeShellArgs (
+    lib.concatMap (m: [ "mirror" ] ++ map mapped m) cfg.linstorMirrors
+  );
+  scratchSpec = lib.escapeShellArgs (lib.concatMap (m: [ "mirror" ] ++ m) cfg.scratchMirrors);
 
   execStarts = lib.concatStringsSep "\n" (
-    lib.optional hasLinstor "ExecStart=${script} linstor none ${linstorSpec}"
-    ++ lib.optionals hasScratch [
-      "ExecStart=${script} scratch /var/lib/k0s ${scratchSpec}"
-      "ExecStart=/bin/sh -c 'zfs list -H scratch/ate >/dev/null 2>&1 || zfs create -o mountpoint=/var/lib/ate scratch/ate'"
+    lib.optionals hasScratch [
+      "ExecStart=${script} scratch ${
+        if cfg.scratchForController then "none" else "/var/lib/k0s"
+      } ${scratchSpec}"
+      (scratchDataset "ate" "/var/lib/ate")
     ]
+    ++ lib.optionals (hasScratch && cfg.scratchForController) [
+      (scratchDataset "containerd" "/var/lib/k0s/containerd")
+      (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
+      # Pod volumes are throwaway data. A flush to the disk pair takes 6 to 13 ms,
+      # which made databases in CI jobs about 4 times slower.
+      "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
+    ]
+    # Last, so that a failure here does not keep the scratch pool away.
+    ++ lib.optional (
+      hasLinstor && cfg.linstorEncrypted
+    ) "ExecStart=${luksScript} ${lib.escapeShellArgs linstorDisks}"
+    ++ lib.optional hasLinstor "ExecStart=${script} linstor none ${linstorSpec}"
   );
+
+  # Refuse a mountpoint that holds data: a mount there hides the data.
+  scratchDataset =
+    name: mountpoint:
+    "ExecStart=/bin/sh -c 'zfs list -H scratch/${name} >/dev/null 2>&1 || { rmdir ${mountpoint} 2>/dev/null; test ! -e ${mountpoint} && zfs create -o mountpoint=${mountpoint} scratch/${name}; }'";
 in
 {
   options.nixfleet.modules.hyperscale = {
@@ -88,18 +113,46 @@ in
       '';
     };
 
-    scratchMirror = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
+    linstorEncrypted = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Put LUKS2 below each disk of zpool `linstor`. The key file is
+        /etc/luks/linstor.keyfile. The first activation makes it, so the system
+        disks must be encrypted too. Without this file, the data on this host is
+        lost, and only the replicas on other hosts are left. A pool that exists
+        without LUKS is refused: destroy it and clear its disks by hand first.
+      '';
+    };
+
+    scratchMirrors = lib.mkOption {
+      type = lib.types.listOf (lib.types.listOf lib.types.str);
       default = [ ];
       example = [
-        "/dev/disk/by-id/wwn-0xC"
-        "/dev/disk/by-id/wwn-0xD"
+        [
+          "/dev/disk/by-id/wwn-0xC"
+          "/dev/disk/by-id/wwn-0xD"
+        ]
       ];
       description = ''
-        Two /dev/disk/by-id paths for one mirror in zpool `scratch`, mounted
+        Mirror vdevs (/dev/disk/by-id paths) for zpool `scratch`, mounted
         at /var/lib/k0s (container images, emptyDir and kubelet data). Empty
         creates nothing. Disks with any existing signature are refused,
         never wiped.
+      '';
+    };
+
+    scratchForController = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Set this on a k0s controller. The scratch pool then holds only
+        /var/lib/k0s/containerd, /var/lib/k0s/kubelet/pods (emptyDir) and
+        /var/lib/ate. The rest of /var/lib/k0s stays on the system disks, because it holds etcd, and a mount there hides it. k0s
+        also starts if the scratch pool fails, so that etcd keeps its quorum.
+
+        The pool service refuses a directory that has files. To convert a
+        running controller, first stop k0s and move these directories.
       '';
     };
 
@@ -140,10 +193,18 @@ in
     # drop-ins also order a first activation.
     // lib.optionalAttrs hasScratch (
       lib.genAttrs
-        [
-          "/etc/systemd/system/k0sworker.service.d/10-hyperscale-zpool.conf"
-          "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
-        ]
+        (
+          if cfg.scratchForController then
+            [
+              "/etc/systemd/system/k0scontroller.service.d/10-hyperscale-zpool.conf"
+              "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
+            ]
+          else
+            [
+              "/etc/systemd/system/k0sworker.service.d/10-hyperscale-zpool.conf"
+              "/etc/systemd/system/nixfleet-kubevirt-kubelet-bind.service.d/10-hyperscale-zpool.conf"
+            ]
+        )
         (_: {
           mode = "0644";
           owner = "root";
@@ -151,7 +212,7 @@ in
           text = ''
             # Managed by NixFleet hyperscale module
             [Unit]
-            Requires=nixfleet-hyperscale-zpool.service
+            ${if cfg.scratchForController then "Wants" else "Requires"}=nixfleet-hyperscale-zpool.service
             After=nixfleet-hyperscale-zpool.service
           '';
         })
@@ -177,18 +238,21 @@ in
             exit 0
           fi
 
-          # The pool exists on the disks but the cache file is gone.
-          if zpool import -N "$pool" >/dev/null 2>&1; then
+          # The pool exists on the disks but is not imported. The LUKS devices
+          # open after the import at boot, so this is normal for zpool linstor.
+          case "$*" in */dev/mapper/*) from="-d /dev/mapper -o cachefile=none" ;; *) from= ;; esac
+          if zpool import -N $from "$pool" >/dev/null 2>&1; then
             zfs mount -a
             echo "hyperscale: imported existing zpool $pool"
             exit 0
           fi
 
-          # Check every disk before changing any of them.
+          # Check every disk before changing any of them. Ask blkid only for real
+          # signatures: for a partition, it always prints the partition entry.
           for d in "$@"; do
             [ "$d" = mirror ] && continue
             [ -b "$d" ] || { echo "hyperscale: $d is not a block device" >&2; exit 1; }
-            if [ -n "$(wipefs -n "$d")" ] || blkid -p "$d" >/dev/null 2>&1; then
+            if [ -n "$(wipefs -n "$d")" ] || [ -n "$(blkid -p -o value -s TYPE -s PTTYPE "$d")" ]; then
               echo "hyperscale: $d has an existing signature, refusing (clear it by hand):" >&2
               wipefs -n "$d" >&2 || true
               exit 1
@@ -196,8 +260,70 @@ in
           done
 
           zpool create -o ashift=12 -O compression=lz4 -O atime=off -O xattr=sa \
-            -O acltype=posixacl -m "$mountpoint" "$pool" "$@"
+            -O acltype=posixacl -m "$mountpoint" ''${from:+-o cachefile=none} "$pool" "$@"
           echo "hyperscale: created zpool $pool on $*"
+        '';
+      };
+    }
+    // lib.optionalAttrs (hasLinstor && cfg.linstorEncrypted) {
+      "${luksScript}" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+        text = ''
+          #!/bin/bash
+          # Usage: nixfleet-hyperscale-luks <disk>...
+          # Opens each disk as /dev/mapper/linstor-<name>. Formats blank disks.
+          set -euo pipefail
+          key=/etc/luks/linstor.keyfile
+
+          # Check every disk before changing any of them.
+          blank=()
+          present=()
+          luks=0
+          for d in "$@"; do
+            if [ ! -b "$d" ]; then
+              echo "hyperscale: $d is not a block device" >&2
+              continue
+            fi
+            present+=("$d")
+            if cryptsetup isLuks "$d"; then
+              luks=1
+            elif [ -n "$(wipefs -n "$d")" ] || [ -n "$(blkid -p -o value -s TYPE -s PTTYPE "$d")" ]; then
+              echo "hyperscale: $d has an existing signature, refusing (clear it by hand):" >&2
+              wipefs -n "$d" >&2 || true
+              exit 1
+            else
+              blank+=("$d")
+            fi
+          done
+
+          # A dead disk must not keep a mirrored pool away after a reboot. But a
+          # new pool needs all its disks.
+          if [ "''${#present[@]}" != "$#" ] && [ "$luks" = 0 ]; then exit 1; fi
+
+          if [ ! -s "$key" ]; then
+            [ "$luks" = 0 ] || { echo "hyperscale: $key is missing, but LUKS disks exist" >&2; exit 1; }
+            install -d -m 0700 /etc/luks
+            (umask 077; head -c 64 /dev/urandom > "$key.new")
+            sync "$key.new"
+            mv "$key.new" "$key"
+          fi
+
+          # AES-256 (XTS uses two 256-bit keys) and SHA-512, as in NSA CNSA 2.0. Do
+          # not rely on the cryptsetup defaults, which use SHA-256.
+          # The key is 64 random bytes, so a slow PBKDF adds no security.
+          for d in "''${blank[@]}"; do
+            cryptsetup luksFormat -q --type luks2 --sector-size 4096 \
+              --cipher aes-xts-plain64 --key-size 512 --hash sha512 \
+              --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file "$key" "$d"
+          done
+          for d in "''${present[@]}"; do
+            name="linstor-$(basename "$d")"
+            [ -e "/dev/mapper/$name" ] || cryptsetup open --key-file "$key" "$d" "$name" ||
+              echo "hyperscale: cannot open $d" >&2
+          done
+          udevadm settle
         '';
       };
     };
@@ -210,7 +336,7 @@ in
           Description=Create ZFS pools (linstor, scratch) on hyperscale data disks
           After=local-fs.target systemd-udev-settle.service zfs-import.target
           # The pools must exist before the kubelet starts.
-          Before=k0sworker.service
+          Before=k0sworker.service k0scontroller.service
 
           [Service]
           Type=oneshot
@@ -231,7 +357,7 @@ in
       # --- hyperscale prerequisites (NixFleet hyperscale module) ---
       # Distro packages, so ZFS integrates with the host udev/systemd and the
       # headers match the running kernel. Match "ii" to require a full install.
-      for pkg in zfsutils-linux "linux-headers-$(uname -r)"; do
+      for pkg in zfsutils-linux "linux-headers-$(uname -r)"${lib.optionalString cfg.linstorEncrypted " cryptsetup-bin"}; do
         if ! dpkg -l "$pkg" 2>/dev/null | grep -q '^ii'; then
           echo "hyperscale: installing $pkg"
           DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" \
