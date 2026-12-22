@@ -8,8 +8,9 @@ trap 'rm -rf "$t"' EXIT
 mkdir "$t/bin" "$t/up"
 touch "$t/admin.conf" "$t/up/1" "$t/up/2" "$t/up/3"
 echo boot-1 >"$t/boot"
-cat >"$t/bin/k0s" <<'STUB'
-#!/usr/bin/env bash
+# The Nix build sandbox has no /usr/bin/env, so use the path of this bash.
+echo "#!$BASH" >"$t/bin/k0s"
+cat >>"$t/bin/k0s" <<'STUB'
 shift # kubectl
 addr=${1#--server=https://} addr=${addr%:6443}
 [ -e "$T/up/$addr" ] || exit 1
