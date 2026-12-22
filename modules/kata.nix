@@ -129,6 +129,26 @@ in
       '';
     };
 
+    # The VM memory is in /dev/shm. When it is full, QEMU stops with "kvm run
+    # failed Bad address" and the pod is lost. The default limit is 50% of the
+    # RAM, less than the pods can request.
+    nixfleet.systemd.units."nixfleet-kata-shm.service" = {
+      enabled = true;
+      text = ''
+        [Unit]
+        Description=Let Kata VMs use more RAM than the /dev/shm default
+        Before=k0sworker.service k0scontroller.service
+
+        [Service]
+        Type=oneshot
+        RemainAfterExit=yes
+        ExecStart=/usr/bin/mount -o remount,size=85%% /dev/shm
+
+        [Install]
+        WantedBy=multi-user.target
+      '';
+    };
+
     nixfleet.healthChecks.kata = {
       type = "command";
       command = "test -w /dev/kvm && test -x /opt/kata/runtime-rs/bin/containerd-shim-kata-v2";
