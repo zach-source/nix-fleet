@@ -27,14 +27,55 @@ let
   cfg = config.nixfleet.modules.kata;
   version = "4.5.0";
 
+  release = pkgs.fetchurl {
+    url = "https://github.com/kata-containers/kata-containers/releases/download/${version}/kata-static-${version}-amd64.tar.zst";
+    sha256 = "959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad";
+  };
+
+  # The upstream guest kernel plus CONFIG_PROC_CHILDREN. Ubuntu has this option,
+  # and CI jobs read /proc/<pid>/task/<tid>/children. Upstream uses no patches
+  # and no modules for this version. Take the version from the config file name
+  # in the release when you update Kata.
+  kernelVersion = "6.18.62";
+  kernel = pkgs.stdenv.mkDerivation {
+    pname = "kata-guest-kernel";
+    version = kernelVersion;
+    src = pkgs.fetchurl {
+      url = "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-${kernelVersion}.tar.xz";
+      hash = "sha256-SQp67fGzVcVl06bAUzPMzLXaggZOyka1kESKcJnX1lE=";
+    };
+    nativeBuildInputs = with pkgs; [
+      bc
+      bison
+      elfutils
+      flex
+      openssl
+      perl
+      python3
+      zstd
+    ];
+    buildInputs = with pkgs; [
+      elfutils
+      openssl
+    ];
+    enableParallelBuilding = true;
+    dontFixup = true;
+    postPatch = "patchShebangs scripts tools";
+    configurePhase = ''
+      tar --zstd -xOf ${release} --wildcards '*/share/kata-containers/config-${kernelVersion}-[0-9][0-9][0-9]' > .config
+      ./scripts/config --enable PROC_CHILDREN
+      make olddefconfig
+      grep -q '^CONFIG_PROC_CHILDREN=y' .config
+    '';
+    buildFlags = [ "vmlinux" ];
+    installPhase = "install -D -m 0444 vmlinux $out/vmlinux";
+  };
+
   # The upstream binaries are static. Keep only the files that QEMU needs.
   kata = pkgs.stdenvNoCC.mkDerivation {
     pname = "kata-static-qemu";
     inherit version;
-    src = pkgs.fetchurl {
-      url = "https://github.com/kata-containers/kata-containers/releases/download/${version}/kata-static-${version}-amd64.tar.zst";
-      sha256 = "959bbddf993cfb1d6ea2be6f1247f580d0ce6a27e6e1f63a9622b0cb751e10ad";
-    };
+    src = release;
     nativeBuildInputs = [ pkgs.zstd ];
     dontUnpack = true;
     dontFixup = true;
@@ -46,8 +87,8 @@ let
       cp libexec/virtiofsd $out/libexec/
       cp runtime-rs/bin/containerd-shim-kata-v2 $out/runtime-rs/bin/
       cp -r share/kata-qemu $out/share/
-      cp -L share/kata-containers/vmlinux.container share/kata-containers/kata-containers.img \
-        $out/share/kata-containers/
+      cp -L share/kata-containers/kata-containers.img $out/share/kata-containers/
+      cp ${kernel}/vmlinux $out/share/kata-containers/vmlinux.container
       sed -e 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
         -e 's/^virtio_fs_cache = .*/virtio_fs_cache = "always"/' \
         share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml > $out/kata.toml
