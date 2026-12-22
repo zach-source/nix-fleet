@@ -371,6 +371,21 @@ own state-write protocol. It is a portable directory lock at
 that no writer is running before manually removing a stale lock. Contenders
 time out without stealing it. Nested activation inherits the outer lock.
 
+### One control-plane node down at a time
+
+`modules/control-plane-guard.nix` (`nixfleet.controlPlaneGuard`) makes sure that
+only one k0s control-plane node is down. Give every member the same `members`
+map. Each activation takes a Lease (`kube-system/nixfleet-control-plane`) and
+checks that all other members are healthy before it changes the host. It drops
+the Lease when the node is healthy again. `nixfleet reboot now` and the
+`os-update` reboots take the same lock. The lock is on the host, so it also
+covers pull mode and parallel applies. If the lock is refused for 10 minutes
+(`CP_TIMEOUT`, seconds), the operation fails and changes nothing.
+
+It does not cover a manual reboot. For a manual reboot, run
+`sudo nixfleet-cp-guard acquire reboot && sudo reboot`. To see the lock, run
+`sudo nixfleet-cp-guard status`.
+
 ### API job bounds
 
 Server options `--max-active-jobs`, `--max-completed-jobs`, and `--job-timeout`

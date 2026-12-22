@@ -244,14 +244,13 @@ func (u *Updater) ScheduleReboot(ctx context.Context, client *ssh.Client, delay 
 		minutes = 1
 	}
 
-	cmd := fmt.Sprintf("shutdown -r +%d 'NixFleet scheduled reboot after updates'", minutes)
-	result, err := client.ExecSudo(ctx, cmd)
+	result, err := client.ExecSudo(ctx, ssh.RebootCommand(minutes, "NixFleet scheduled reboot after updates"))
 	if err != nil {
 		return fmt.Errorf("failed to schedule reboot: %w", err)
 	}
 
 	if result.ExitCode != 0 {
-		return fmt.Errorf("shutdown command failed: %s", result.Stderr)
+		return fmt.Errorf("reboot not scheduled: %s", strings.TrimSpace(result.Stdout+result.Stderr))
 	}
 
 	return nil
@@ -259,7 +258,7 @@ func (u *Updater) ScheduleReboot(ctx context.Context, client *ssh.Client, delay 
 
 // CancelReboot cancels a scheduled reboot
 func (u *Updater) CancelReboot(ctx context.Context, client *ssh.Client) error {
-	result, err := client.ExecSudo(ctx, "shutdown -c 'NixFleet cancelled scheduled reboot'")
+	result, err := client.ExecSudo(ctx, ssh.CancelRebootCommand("NixFleet cancelled scheduled reboot"))
 	if err != nil {
 		return fmt.Errorf("failed to cancel reboot: %w", err)
 	}
