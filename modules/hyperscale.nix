@@ -76,6 +76,16 @@ let
     ++ lib.optionals (hasScratch && cfg.scratchForController) [
       (scratchDataset "containerd" "/var/lib/k0s/containerd")
       (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
+    ]
+    # A worker that already has pods keeps them in the top dataset. That is not an
+    # error, because k0sworker requires this service. To convert it, stop k0s and
+    # move the directory away.
+    ++ lib.optionals (hasScratch && !cfg.scratchForController) [
+      (lib.replaceStrings [ "ExecStart=" ] [ "ExecStart=-" ] (
+        scratchDataset "pods" "/var/lib/k0s/kubelet/pods"
+      ))
+    ]
+    ++ lib.optionals hasScratch [
       # Pod volumes are throwaway data. A flush to the disk pair takes 6 to 13 ms,
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
@@ -185,6 +195,19 @@ in
         text = ''
           # Managed by NixFleet hyperscale module — ZFS ARC cap (${toString cfg.arcMaxGiB} GiB)
           options zfs zfs_arc_max=${arcBytes}
+        '';
+      };
+
+      # /var/log is a ZFS dataset. Without this order, journald opens its files
+      # before the mount, and journalctl shows nothing after a boot.
+      "/etc/systemd/system/systemd-journal-flush.service.d/10-zfs-mount.conf" = {
+        mode = "0644";
+        owner = "root";
+        group = "root";
+        text = ''
+          # Managed by NixFleet hyperscale module
+          [Unit]
+          After=zfs-mount.service
         '';
       };
     }

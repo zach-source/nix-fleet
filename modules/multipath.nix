@@ -61,7 +61,9 @@ in
       # --- multipath blacklist (NixFleet multipath module) ---
       if ! dpkg -l multipath-tools 2>/dev/null | grep -q '^ii'; then
         echo "multipath: installing multipath-tools"
-        DEBIAN_FRONTEND=noninteractive apt-get install -y multipath-tools \
+        # Keep our multipath.conf. Without this, dpkg asks, gets no answer, and
+        # leaves the package half configured.
+        DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install -y multipath-tools \
           || echo "multipath: WARNING apt-get install multipath-tools failed"
       fi
 
