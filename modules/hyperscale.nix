@@ -9,7 +9,7 @@
 #   - zpool `linstor`: mirror vdevs of the data disks, no mountpoint.
 #     LINSTOR makes zvols in it. The LINSTOR storage pool is ZFS_THIN on
 #     zpool `linstor`.
-#   - zpool `scratch`: one mirror, mounted at /var/lib/k0s. It holds
+#   - zpool `scratch`: mirror vdevs, mounted at /var/lib/k0s. It holds
 #     container images, emptyDir data and kubelet data. Dataset scratch/ate
 #     is mounted at /var/lib/ate, the image and snapshot cache of the
 #     Agent Substrate atelet.
@@ -33,14 +33,15 @@
 # The pool service NEVER wipes anything. A listed disk that carries any
 # filesystem, RAID, LVM, ZFS or partition signature (wipefs -n / blkid) makes
 # the service fail before it touches any disk. Clear such a disk by hand
-# first. Adding disks later does not extend an existing pool.
+# first. Adding disks later does not extend an existing pool. Extend it by
+# hand (zpool add <pool> mirror <disk> <disk>), then add them to the list.
 #
 # Usage:
 #   imports = [ ../modules/hyperscale.nix ../modules/k0s.nix ];
 #   nixfleet.modules.hyperscale = {
 #     enable = true;
 #     linstorMirrors = [ [ "/dev/disk/by-id/wwn-0xA" "/dev/disk/by-id/wwn-0xB" ] ];
-#     scratchMirror = [ "/dev/disk/by-id/wwn-0xC" "/dev/disk/by-id/wwn-0xD" ];
+#     scratchMirrors = [ [ "/dev/disk/by-id/wwn-0xC" "/dev/disk/by-id/wwn-0xD" ] ];
 #   };
 {
   config,
@@ -53,7 +54,7 @@ let
   arcBytes = toString (cfg.arcMaxGiB * 1024 * 1024 * 1024);
 
   hasLinstor = cfg.linstorMirrors != [ ];
-  hasScratch = cfg.scratchMirror != [ ];
+  hasScratch = cfg.scratchMirrors != [ ];
   hasPools = hasLinstor || hasScratch;
 
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
@@ -63,7 +64,7 @@ let
   linstorSpec = lib.escapeShellArgs (
     lib.concatMap (m: [ "mirror" ] ++ map mapped m) cfg.linstorMirrors
   );
-  scratchSpec = lib.escapeShellArgs ([ "mirror" ] ++ cfg.scratchMirror);
+  scratchSpec = lib.escapeShellArgs (lib.concatMap (m: [ "mirror" ] ++ m) cfg.scratchMirrors);
 
   execStarts = lib.concatStringsSep "\n" (
     lib.optionals hasScratch [
@@ -124,15 +125,17 @@ in
       '';
     };
 
-    scratchMirror = lib.mkOption {
-      type = lib.types.listOf lib.types.str;
+    scratchMirrors = lib.mkOption {
+      type = lib.types.listOf (lib.types.listOf lib.types.str);
       default = [ ];
       example = [
-        "/dev/disk/by-id/wwn-0xC"
-        "/dev/disk/by-id/wwn-0xD"
+        [
+          "/dev/disk/by-id/wwn-0xC"
+          "/dev/disk/by-id/wwn-0xD"
+        ]
       ];
       description = ''
-        Two /dev/disk/by-id paths for one mirror in zpool `scratch`, mounted
+        Mirror vdevs (/dev/disk/by-id paths) for zpool `scratch`, mounted
         at /var/lib/k0s (container images, emptyDir and kubelet data). Empty
         creates nothing. Disks with any existing signature are refused,
         never wiped.
