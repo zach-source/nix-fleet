@@ -106,6 +106,39 @@ let
     }
   ];
 
+  # --- control-plane guard --------------------------------------------------
+  guardModules = [
+    ../modules/control-plane-guard.nix
+    {
+      nixfleet.controlPlaneGuard = {
+        enable = true;
+        members = {
+          node-a = "192.0.2.1";
+          node-b = "192.0.2.2";
+          node-c = "192.0.2.3";
+        };
+      };
+      nixfleet.hooks = {
+        preActivate = "echo OTHER_PRE_HOOK";
+        postActivate = "echo OTHER_POST_HOOK";
+      };
+    }
+  ];
+  guardScript = ubuntuActivation guardModules;
+  guardText =
+    (mkNixFleetConfiguration {
+      modules = [
+        {
+          nixfleet.host = {
+            name = "node-a";
+            base = "ubuntu";
+            addr = "127.0.0.1";
+          };
+        }
+      ]
+      ++ guardModules;
+    }).config.nixfleet.files."/usr/local/sbin/nixfleet-cp-guard".text;
+
   # --- stale unit removal (ubuntu) -----------------------------------------
   #
   # Step 7 only ever installed units. A unit dropped from the config stayed in
@@ -671,6 +704,25 @@ in
       occursBefore preActivateScript "echo PRE_ACTIVATE_MARKER"
         "echo POST_ACTIVATE_MARKER";
   };
+
+  control-plane-guard-takes-lock-first = mkCheck "control-plane-guard-takes-lock-first" {
+    "the lock is taken before any other pre-activate hook" =
+      occursBefore guardScript "nixfleet-cp-guard acquire"
+        "echo OTHER_PRE_HOOK";
+
+    "the lock is dropped after every other post-activate hook" =
+      occursBefore guardScript "echo OTHER_POST_HOOK"
+        "nixfleet-cp-guard release";
+
+    "the member list is in the script" =
+      !(hasSubstring guardText "@members@")
+      && hasSubstring guardText "node-a=192.0.2.1 node-b=192.0.2.2 node-c=192.0.2.3";
+  };
+
+  control-plane-guard-behaviour = pkgs.runCommand "control-plane-guard-behaviour" { } ''
+    bash ${../modules/control-plane-guard}/guard_test.sh
+    touch $out
+  '';
 
   hooks-empty-by-default = mkCheck "hooks-empty-by-default" {
     # An unset hook must not emit a hook block at all. Guards against a fix

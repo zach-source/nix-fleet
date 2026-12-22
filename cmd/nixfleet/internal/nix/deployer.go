@@ -413,6 +413,9 @@ func (d *Deployer) CheckRebootNeeded(ctx context.Context, client *ssh.Client, ba
 // RebootHost reboots a remote host and waits for it to come back
 func (d *Deployer) RebootHost(ctx context.Context, client *ssh.Client) error {
 	// Schedule reboot in 1 second to allow SSH to close cleanly
-	_, err := client.ExecSudo(ctx, "shutdown -r +0")
+	result, err := client.ExecSudo(ctx, ssh.RebootCommand(0, "NixFleet reboot"))
+	if err == nil && result.ExitCode != 0 {
+		return fmt.Errorf("reboot not scheduled: %s", strings.TrimSpace(result.Stdout+result.Stderr))
+	}
 	return err
 }
