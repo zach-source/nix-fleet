@@ -70,6 +70,9 @@ let
     ++ lib.optionals (hasScratch && cfg.scratchForController) [
       (scratchDataset "containerd" "/var/lib/k0s/containerd")
       (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
+      # Pod volumes are throwaway data. A flush to the disk pair takes 6 to 13 ms,
+      # which made databases in CI jobs about 4 times slower.
+      "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
     ]
   );
 
