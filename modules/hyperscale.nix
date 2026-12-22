@@ -30,6 +30,10 @@
 #     It imports a pool that exists on the disks but not on the host. It
 #     skips a pool that is already imported.
 #
+#   - nixfleet-zpool-health.timer writes "zpool health ok" or "zpool health bad:
+#     <reason>" to the log every 10 minutes. A mirror hides a dead disk from
+#     LINSTOR, so this line is the only sign. nix-fleet-hosts alerts on it.
+#
 # The pool service NEVER wipes anything. A listed disk that carries any
 # filesystem, RAID, LVM, ZFS or partition signature (wipefs -n / blkid) makes
 # the service fail before it touches any disk. Clear such a disk by hand
@@ -59,6 +63,7 @@ let
 
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
   luksScript = "/usr/local/bin/nixfleet-hyperscale-luks";
+  healthScript = "/usr/local/bin/nixfleet-zpool-health";
   linstorDisks = lib.concatLists cfg.linstorMirrors;
   mapped = d: if cfg.linstorEncrypted then "/dev/mapper/linstor-${baseNameOf d}" else d;
   linstorSpec = lib.escapeShellArgs (
@@ -241,6 +246,29 @@ in
         })
     )
     // lib.optionalAttrs hasPools {
+      "${healthScript}" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+        text = ''
+          #!/bin/bash
+          # Usage: nixfleet-zpool-health <pool>...
+          # Writes one line about all pools. The named pools must exist.
+          bad=
+          for p in "$@"; do
+            zpool list -H "$p" >/dev/null 2>&1 || bad+=" $p is missing;"
+          done
+          status=$(zpool status -x 2>&1)
+          if [ "$status" != "all pools are healthy" ]; then
+            # The pool, its state, and each disk that is not ONLINE or has errors.
+            bad+=$(awk '$1=="pool:" || $1=="state:" {printf " %s %s;", $1, $2}
+              NF>=5 && $1!="NAME" && $3 ~ /^[0-9]/ && ($2!="ONLINE" || $3!="0" || $4!="0" || $5!="0") {
+                printf " %s %s read=%s write=%s checksum=%s;", $1, $2, $3, $4, $5}' <<<"$status")
+            bad=''${bad:- $(head -1 <<<"$status")}
+          fi
+          if [ -n "$bad" ]; then echo "zpool health bad:$bad"; else echo "zpool health ok"; fi
+        '';
+      };
       "${script}" = {
         mode = "0755";
         owner = "root";
@@ -368,6 +396,35 @@ in
 
           [Install]
           WantedBy=multi-user.target
+        '';
+      };
+      "nixfleet-zpool-health.service" = {
+        # Only the timer starts it.
+        enabled = false;
+        text = ''
+          [Unit]
+          Description=Write the state of the ZFS pools to the log
+
+          [Service]
+          Type=oneshot
+          ExecStart=${healthScript} ${
+            lib.concatStringsSep " " (lib.optional hasScratch "scratch" ++ lib.optional hasLinstor "linstor")
+          }
+          TimeoutStartSec=60
+        '';
+      };
+      "nixfleet-zpool-health.timer" = {
+        enabled = true;
+        text = ''
+          [Unit]
+          Description=Schedule for the ZFS pool check
+
+          [Timer]
+          OnCalendar=*:0/10
+          RandomizedDelaySec=60
+
+          [Install]
+          WantedBy=timers.target
         '';
       };
     };

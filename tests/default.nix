@@ -841,6 +841,10 @@ in
       "the disks use AES-256 and SHA-512, not the cryptsetup defaults" =
         hasSubstring (host true).files."/usr/local/bin/nixfleet-hyperscale-luks".text
           "--cipher aes-xts-plain64 --key-size 512 --hash sha512";
+      "the pool check knows both pools and runs from a timer" =
+        hasSubstring (host true).systemd.units."nixfleet-zpool-health.service".text
+          "nixfleet-zpool-health scratch linstor\n"
+        && (host true).systemd.units."nixfleet-zpool-health.timer".enabled;
       "without the option, nothing changes for the disks" =
         hasSubstring (pool (host false)) "linstor none mirror /dev/disk/by-id/wwn-0xA"
         && !(hasSubstring (pool (host false)) "nixfleet-hyperscale-luks");
