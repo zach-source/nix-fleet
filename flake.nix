@@ -98,6 +98,9 @@
           # the DSM API. Lazy: only forced by `nix eval … .synology`, so ubuntu
           # hosts never build it.
           synology = evaluated.config.nixfleet.synology;
+
+          # Declarative switch state (Model B), compared by `nixfleet network`.
+          network = evaluated.config.nixfleet.network;
         };
 
       # Create a NixOS configuration with NixFleet modules

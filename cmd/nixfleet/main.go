@@ -124,6 +124,7 @@ It provides Ansible-like UX for:
 	cmd.AddCommand(juicefsCmd())
 	cmd.AddCommand(stateCmd())
 	cmd.AddCommand(synologyCmd())
+	cmd.AddCommand(networkCmd())
 
 	return cmd
 }
@@ -309,6 +310,9 @@ func applyCmd() *cobra.Command {
 			for _, host := range hosts {
 				if host.Base == inventory.BaseSynology {
 					return fmt.Errorf("host %q uses the DSM backend; use nixfleet synology apply", host.Name)
+				}
+				if host.Base == inventory.BaseNetwork {
+					return fmt.Errorf("host %q is a network switch; use nixfleet network status", host.Name)
 				}
 			}
 

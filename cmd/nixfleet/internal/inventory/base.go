@@ -8,6 +8,7 @@ const (
 	BaseDarwin   = "darwin"
 	BaseDGX      = "dgx"
 	BaseSynology = "synology"
+	BaseNetwork  = "network"
 )
 
 // NormalizeBase maps a base onto the base whose deployment mechanics it shares.
