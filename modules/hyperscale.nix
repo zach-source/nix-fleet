@@ -80,6 +80,13 @@ let
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
     ]
+    # On a worker, the pod volumes are in the top dataset, with images and kubelet
+    # data. All of it can be made again. After a power loss, ZFS has the state of
+    # some seconds before, without damage.
+    ++ lib.optionals (hasScratch && !cfg.scratchForController) [
+      "ExecStart=-/sbin/zfs set sync=standard scratch/ate"
+      "ExecStart=-/sbin/zfs set sync=disabled scratch"
+    ]
     # Last, so that a failure here does not keep the scratch pool away.
     ++ lib.optional (
       hasLinstor && cfg.linstorEncrypted
@@ -185,6 +192,19 @@ in
         text = ''
           # Managed by NixFleet hyperscale module — ZFS ARC cap (${toString cfg.arcMaxGiB} GiB)
           options zfs zfs_arc_max=${arcBytes}
+        '';
+      };
+
+      # /var/log is a ZFS dataset. Without this order, journald opens its files
+      # before the mount, and journalctl shows nothing after a boot.
+      "/etc/systemd/system/systemd-journal-flush.service.d/10-zfs-mount.conf" = {
+        mode = "0644";
+        owner = "root";
+        group = "root";
+        text = ''
+          # Managed by NixFleet hyperscale module
+          [Unit]
+          After=zfs-mount.service
         '';
       };
     }
