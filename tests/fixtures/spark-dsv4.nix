@@ -1,3 +1,5 @@
+# Test fixture: a copy of the nix-fleet-hosts DGX Spark include, taken 2026-12-20.
+# The live file is zach-source/nix-fleet-hosts hosts/dgx-spark-dsv4.nix.
 # DeepSeek-V4-Flash across a stacked DGX Spark pair — shared definition.
 #
 # Why the Sparks and not the gtr boxes: DeepSeek-V4-Flash was tried on the AMD

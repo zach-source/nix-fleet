@@ -29,6 +29,19 @@ git pull
 - Don't commit on `main` directly for larger work — branch first (`git switch -c feature/x`), then open a PR.
 - Tags use git directly: `git tag v0.x.x && git push origin v0.x.x`.
 
+## Repository Boundary
+
+This repository is the **program**. Host configurations live in
+[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts)
+(local `~/repos/workspaces/nix-fleet-hosts`). Its flake takes `nixfleet` as an
+input and calls `nixfleet.lib.mkNixFleetConfiguration`.
+
+- Do not add a host file, inventory, host secret or host certificate here.
+- A host that needs a new module: merge the module here first. Then update the
+  `nixfleet` input in nix-fleet-hosts and add the host there.
+- Run the CLI against the fleet with `--flake <path-to-nix-fleet-hosts>`.
+- The full rules are in `.service-context/constitutions/`.
+
 ## Project Structure
 
 ```
@@ -170,8 +183,10 @@ Mock SSH client available in `ssh/mock.go` for testing.
 
 ## Nix Integration
 
-Host configs are evaluated with:
+Host configs are in nix-fleet-hosts (see Repository Boundary). Evaluate one
+there:
 ```bash
+cd ~/repos/workspaces/nix-fleet-hosts
 nix eval .#nixfleetConfigurations.{hostname} --json
 ```
 
@@ -355,6 +370,30 @@ own state-write protocol. It is a portable directory lock at
 `/var/lib/nixfleet/mutation.lock`. A killed process can leave it behind: verify
 that no writer is running before manually removing a stale lock. Contenders
 time out without stealing it. Nested activation inherits the outer lock.
+
+### One control-plane node down at a time
+
+`modules/control-plane-guard.nix` (`nixfleet.controlPlaneGuard`) makes sure that
+only one k0s control-plane node is down. Give every member the same `members`
+map. Each activation takes a Lease (`kube-system/nixfleet-control-plane`) and
+checks that all other members are healthy before it changes the host. It drops
+the Lease when the node is healthy again. `nixfleet reboot now` and the
+`os-update` reboots take the same lock. The lock is on the host, so it also
+covers pull mode and parallel applies. If the lock is refused for 10 minutes
+(`CP_TIMEOUT`, seconds), the operation fails and changes nothing.
+
+It does not cover a manual reboot. For a manual reboot, run
+`sudo nixfleet-cp-guard acquire reboot && sudo reboot`. To see the lock, run
+`sudo nixfleet-cp-guard status`.
+
+### k0s backup
+
+`modules/k0s-backup.nix` (`nixfleet.k0sBackup`) makes a daily k0s backup on a
+controller. It encrypts the archive with age, copies it to an NFS export
+(`<nfs>/k0s/<host>/`) and keeps the newest `keep` files (default 30). Set
+`recipients` (age public keys) and a different `onCalendar` on each controller.
+Run one now with `sudo systemctl start nixfleet-k0s-backup`. The restore steps
+are at the top of the module. A successful run logs `k0s backup ok:`.
 
 ### API job bounds
 

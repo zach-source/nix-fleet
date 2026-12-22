@@ -1,3 +1,5 @@
+# Test fixture: a copy of the nix-fleet-hosts DGX Spark include, taken 2026-12-20.
+# The live file is zach-source/nix-fleet-hosts hosts/dgx-spark-glm53.nix.
 # GLM-5.3-Flash EXL3 across the stacked DGX Spark pair — shared definition.
 #
 # Companion to hosts/dgx-spark-dsv4.nix and structured identically: both Sparks

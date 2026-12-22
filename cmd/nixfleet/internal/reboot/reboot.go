@@ -293,9 +293,12 @@ func (o *Orchestrator) ExecuteReboot(ctx context.Context, client *ssh.Client, po
 
 	// Initiate reboot
 	// Use shutdown to schedule reboot in 1 minute and give us time to close connection
-	_, err := client.ExecSudo(ctx, "shutdown -r +1 'NixFleet scheduled reboot'")
+	result, err := client.ExecSudo(ctx, ssh.RebootCommand(1, "NixFleet scheduled reboot"))
 	if err != nil {
 		return fmt.Errorf("failed to schedule reboot: %w", err)
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("reboot not scheduled: %s", strings.TrimSpace(result.Stdout+result.Stderr))
 	}
 
 	// Close current connection before reboot

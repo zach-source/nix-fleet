@@ -448,6 +448,25 @@ func ShellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// ControlPlaneGuard is the script that modules/control-plane-guard.nix installs
+// on k0s control-plane nodes. It makes sure that only one of them is down.
+const ControlPlaneGuard = "/usr/local/sbin/nixfleet-cp-guard"
+
+// RebootCommand returns the root command that schedules a reboot in the given
+// number of minutes. On a control-plane node it takes the control-plane lock
+// first, and it fails without a reboot when the lock is refused.
+func RebootCommand(minutes int, message string) string {
+	return fmt.Sprintf("{ [ ! -x %[1]s ] || %[1]s acquire reboot; } && shutdown -r +%[2]d %[3]s",
+		ControlPlaneGuard, minutes, ShellQuote(message))
+}
+
+// CancelRebootCommand returns the root command that cancels a scheduled reboot
+// and drops the control-plane lock that RebootCommand took.
+func CancelRebootCommand(message string) string {
+	return fmt.Sprintf("shutdown -c %[2]s; rc=$?; [ ! -x %[1]s ] || %[1]s cancel-reboot >&2 || rc=1; exit $rc",
+		ControlPlaneGuard, ShellQuote(message))
+}
+
 // Host returns the hostname
 func (c *Client) Host() string {
 	return c.host

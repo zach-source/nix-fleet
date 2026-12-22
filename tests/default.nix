@@ -10,20 +10,38 @@
   mkNixFleetConfiguration,
   mkDarwinFleetConfiguration,
   mkNixOSFleetConfiguration,
-  hostConfigs,
-  hostConfigsDarwin,
+  # Names of this flake's outputs, to check that no host configuration is here.
+  flakeOutputNames,
 }:
 
 let
-  # The text of a unit as a real host in nixfleetConfigurations declares it.
-  # Asserting against the shipped hosts rather than a synthetic one is the
-  # point for module-level fixes: the bug was always "the host we deploy is
-  # missing this", not "the option cannot express it".
-  unitText = host: unit: hostConfigs.${host}.config.nixfleet.systemd.units.${unit}.text;
+  # Fixture hosts. The real hosts live in zach-source/nix-fleet-hosts; these
+  # turn on the same modules so that the compiled units can be checked here.
+  fixtures = {
+    # The head node (rank 0) of a DGX Spark pair: it gets the service units.
+    spark-head = mkNixFleetConfiguration {
+      system = "aarch64-linux";
+      modules = [
+        ../modules/dspark-dsv4.nix
+        ../modules/dspark-glm53.nix
+        (import ./fixtures/spark-dsv4.nix { nodeRank = 0; })
+        (import ./fixtures/spark-glm53.nix { nodeRank = 0; })
+        {
+          nixfleet.host = {
+            name = "spark-head";
+            base = "dgx";
+            addr = "127.0.0.1";
+          };
+        }
+      ];
+    };
+  };
 
-  # Compile a throwaway Ubuntu host from `modules` and hand back the text of
-  # its activation script.
-  ubuntuActivation =
+  # The text of a unit as a fixture host declares it.
+  unitText = host: unit: fixtures.${host}.config.nixfleet.systemd.units.${unit}.text;
+
+  # Compile a throwaway Ubuntu host from `modules`.
+  ubuntuConfig =
     modules:
     (mkNixFleetConfiguration {
       modules = [
@@ -36,7 +54,10 @@ let
         }
       ]
       ++ modules;
-    }).config.nixfleet.ubuntu.system.activateScript.text;
+    }).config.nixfleet;
+
+  # The text of that host's activation script.
+  ubuntuActivation = modules: (ubuntuConfig modules).ubuntu.system.activateScript.text;
 
   # A check that passes when every (label, predicate) pair holds. Failures name
   # the labels that did not hold, which is the whole value of doing this in a
@@ -86,6 +107,39 @@ let
       };
     }
   ];
+
+  # --- control-plane guard --------------------------------------------------
+  guardModules = [
+    ../modules/control-plane-guard.nix
+    {
+      nixfleet.controlPlaneGuard = {
+        enable = true;
+        members = {
+          node-a = "192.0.2.1";
+          node-b = "192.0.2.2";
+          node-c = "192.0.2.3";
+        };
+      };
+      nixfleet.hooks = {
+        preActivate = "echo OTHER_PRE_HOOK";
+        postActivate = "echo OTHER_POST_HOOK";
+      };
+    }
+  ];
+  guardScript = ubuntuActivation guardModules;
+  guardText =
+    (mkNixFleetConfiguration {
+      modules = [
+        {
+          nixfleet.host = {
+            name = "node-a";
+            base = "ubuntu";
+            addr = "127.0.0.1";
+          };
+        }
+      ]
+      ++ guardModules;
+    }).config.nixfleet.files."/usr/local/sbin/nixfleet-cp-guard".text;
 
   # --- stale unit removal (ubuntu) -----------------------------------------
   #
@@ -163,9 +217,9 @@ let
 
   # --- boot-time DNS wait (dsv4) -------------------------------------------
   #
-  # dgx-spark-1 is the head, so it is the host that gets the service units.
-  dsv4Unit = unitText "dgx-spark-1" "dspark-dsv4.service";
-  glm53Unit = unitText "dgx-spark-1" "glm53-flash.service";
+  # The head node is the host that gets the service units.
+  dsv4Unit = unitText "spark-head" "dspark-dsv4.service";
+  glm53Unit = unitText "spark-head" "glm53-flash.service";
 
   dnsWaitFor = host: "until getent hosts ${host} >/dev/null 2>&1; do sleep 2; done";
 
@@ -334,7 +388,7 @@ in
 
   # Portable: needs no nix-darwin, so it runs in CI (linux) too.
   darwin-base-is-declarable = mkCheck "darwin-base-is-declarable" {
-    # `darwin` was missing from the enum, so hosts/mac-1.nix could not be
+    # `darwin` was missing from the enum, so a darwin host (mac-1) could not be
     # evaluated by anything — the base the Go side has always had a case for
     # was not expressible in a host config.
     # Reading the option back is the test: the enum rejecting "darwin" is an
@@ -363,8 +417,23 @@ in
     # etc translation passed a null `source` to an option typed as an absolute
     # path. Each one was a hard eval error, so no darwin host had ever been
     # built.
-    "the shipped darwin host evaluates" =
-      lib.isString hostConfigsDarwin.mac-1.system.drvPath && hostConfigsDarwin.mac-1.system.drvPath != "";
+    "a fixture darwin host evaluates" =
+      let
+        drv =
+          (mkDarwinFleetConfiguration {
+            modules = [
+              {
+                nixfleet.host = {
+                  name = "test-mac";
+                  base = "darwin";
+                  addr = "127.0.0.1";
+                };
+                system.stateVersion = 4;
+              }
+            ];
+          }).system.drvPath;
+      in
+      lib.isString drv && drv != "";
 
     "a minimal darwin host raises no assertions" = darwinFailures [ ] == [ ];
   };
@@ -507,7 +576,7 @@ in
           (mkNixFleetConfiguration {
             modules = [
               ../modules/dspark-dsv4.nix
-              (import ../hosts/dgx-spark-dsv4.nix { nodeRank = 0; })
+              (import ./fixtures/spark-dsv4.nix { nodeRank = 0; })
               {
                 nixfleet.host = {
                   name = "mirror-host";
@@ -611,12 +680,14 @@ in
       hasSubstring pullOffScript "SELF_UNIT=" && hasSubstring pullOffScript ''"$unit" = "$SELF_UNIT"'';
   };
 
-  # gti's host config moved to the companion repo, zach-source/nix-fleet-hosts
-  # (hosts/gti.nix there, merged in nix-fleet-hosts#295).
-  # This repo must not grow a new nixfleetConfigurations.gti entry.
-  # Two repos applying gti's config would race: whichever runs last wins.
-  gti-owned-by-nix-fleet-hosts = mkCheck "gti-owned-by-nix-fleet-hosts" {
-    "gti is not a nixfleetConfigurations entry here" = !(hostConfigs ? gti);
+  # Host configurations live in zach-source/nix-fleet-hosts (gti moved in
+  # nix-fleet-hosts#295, all other hosts on 2026-12-20). This repo is the
+  # program and must not grow host outputs again. Two repos applying one
+  # host's config would race: whichever runs last wins.
+  hosts-owned-by-nix-fleet-hosts = mkCheck "hosts-owned-by-nix-fleet-hosts" {
+    "no nixfleetConfigurations here" = !(lib.elem "nixfleetConfigurations" flakeOutputNames);
+    "no darwinConfigurations here" = !(lib.elem "darwinConfigurations" flakeOutputNames);
+    "no installerConfigs here" = !(lib.elem "installerConfigs" flakeOutputNames);
   };
 
   hooks-preactivate-runs = mkCheck "hooks-preactivate-runs" {
@@ -635,6 +706,71 @@ in
       occursBefore preActivateScript "echo PRE_ACTIVATE_MARKER"
         "echo POST_ACTIVATE_MARKER";
   };
+
+  control-plane-guard-takes-lock-first = mkCheck "control-plane-guard-takes-lock-first" {
+    "the lock is taken before any other pre-activate hook" =
+      occursBefore guardScript "nixfleet-cp-guard acquire"
+        "echo OTHER_PRE_HOOK";
+
+    "the lock is dropped after every other post-activate hook" =
+      occursBefore guardScript "echo OTHER_POST_HOOK"
+        "nixfleet-cp-guard release";
+
+    "the member list is in the script" =
+      !(hasSubstring guardText "@members@")
+      && hasSubstring guardText "node-a=192.0.2.1 node-b=192.0.2.2 node-c=192.0.2.3";
+  };
+
+  control-plane-guard-behaviour = pkgs.runCommand "control-plane-guard-behaviour" { } ''
+    bash ${../modules/control-plane-guard}/guard_test.sh
+    touch $out
+  '';
+
+  profile-directory-before-profile = mkCheck "profile-directory-before-profile" {
+    # nix-env --set fails when the directory is absent (first apply on a host).
+    "the profile directory exists before nix-env sets the profile" = occursBefore (ubuntuActivation
+      [ ]
+    ) ''mkdir -p "$NIXFLEET_ROOT"'' ''nix-env --profile "$SYSTEM_LINK" --set'';
+  };
+
+  k0s-backup-behaviour =
+    pkgs.runCommand "k0s-backup-behaviour"
+      {
+        nativeBuildInputs = [
+          pkgs.age
+          pkgs.hostname
+        ];
+      }
+      ''
+        bash ${../modules/k0s-backup}/backup_test.sh
+        touch $out
+      '';
+
+  k0s-backup-units = mkCheck "k0s-backup-units" (
+    let
+      units =
+        (ubuntuConfig [
+          ../modules/k0s-backup.nix
+          {
+            nixfleet.k0sBackup = {
+              enable = true;
+              nfs = "192.0.2.10:/backup";
+              recipients = [ "age1example" ];
+              onCalendar = "*-*-* 10:00:00 UTC";
+            };
+          }
+        ]).systemd.units;
+    in
+    {
+      "the timer has the schedule and is enabled" =
+        units."nixfleet-k0s-backup.timer".enabled
+        && hasSubstring units."nixfleet-k0s-backup.timer".text "OnCalendar=*-*-* 10:00:00 UTC";
+      "an apply does not start the backup itself" = !units."nixfleet-k0s-backup.service".enabled;
+      "the NAS mount and the plain archive are private to the service" =
+        hasSubstring units."nixfleet-k0s-backup.service".text "PrivateMounts=yes"
+        && hasSubstring units."nixfleet-k0s-backup.service".text "PrivateTmp=yes";
+    }
+  );
 
   hooks-empty-by-default = mkCheck "hooks-empty-by-default" {
     # An unset hook must not emit a hook block at all. Guards against a fix

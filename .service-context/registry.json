@@ -1,0 +1,29 @@
+{
+  "version": "1.0.0",
+  "project": "nixfleet",
+  "description": "nixfleet is the program. Host configurations live in zach-source/nix-fleet-hosts.",
+  "services": {
+    "nixfleet-cli": {
+      "paths": ["cmd/", "backends/", "pkgs/"],
+      "constitution": ".service-context/constitutions/nixfleet-cli.md",
+      "shared_constitutions": [".service-context/constitutions/_platform.md"],
+      "description": "The nixfleet Go CLI, API server and packaging"
+    },
+    "nixfleet-modules": {
+      "paths": ["modules/", "lib/", "flake.nix"],
+      "constitution": ".service-context/constitutions/nixfleet-modules.md",
+      "shared_constitutions": [".service-context/constitutions/_platform.md"],
+      "description": "The nixfleet.* Nix option tree and mkNixFleetConfiguration"
+    },
+    "host-configs": {
+      "paths": ["hosts/", "inventory/", "secrets/", "pki/"],
+      "constitution": ".service-context/constitutions/host-configs.md",
+      "shared_constitutions": [".service-context/constitutions/_platform.md"],
+      "description": "Not owned here: host configurations belong in nix-fleet-hosts"
+    }
+  },
+  "settings": {
+    "max_injection_size": 8000,
+    "multi_service_strategy": "primary_with_warnings"
+  }
+}
