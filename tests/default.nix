@@ -920,4 +920,67 @@ in
       occursBefore doltServerUnit "ExecStartPre=+/bin/chown -R dolt:dolt /srv/dolt"
         "sql-server --config /etc/dolt/server.yaml";
   };
+
+  deepseek-v41-groups = mkCheck "deepseek-v41-groups" (
+    let
+      node = name: index: {
+        inherit name index;
+        hostname = "${name}-hw";
+      };
+      host =
+        name: variant: nodes:
+        (mkNixFleetConfiguration {
+          system = "aarch64-linux";
+          modules = [
+            ../modules/deepseek-v41.nix
+            {
+              nixfleet.host = {
+                inherit name;
+                base = "dgx";
+                addr = "192.0.2.10";
+              };
+              nixfleet.modules.deepseekV41 = {
+                enable = true;
+                inherit variant nodes;
+              };
+            }
+          ];
+        }).config.nixfleet;
+      four = [
+        (node "a" 13)
+        (node "b" 11)
+        (node "c" 14)
+        (node "d" 12)
+      ];
+      two = [
+        (node "e" 15)
+        (node "f" 16)
+      ];
+      tp4 = host "a" "tp4" four;
+      tp2 = host "e" "tp2" two;
+      worker = host "f" "tp2" two;
+      fleet = tp4.files."/home/deploy/fleet.conf".text;
+      tp4Local = tp4.files."/home/deploy/src/ds41f-4x/scripts/local.sh".text;
+      # The recipe stops if the two files do not name the same workers.
+      sameWorker =
+        key: rank: ip:
+        hasSubstring tp4Local "${key}=deploy@${ip}\n"
+        && hasSubstring fleet "RANK${rank}_SSH=deploy@${ip}\n";
+    in
+    {
+      "local.sh and the fleet file have the same rank order" =
+        sameWorker "WORKER" "1" "192.168.80.11"
+        && sameWorker "WORKER2" "2" "192.168.80.14"
+        && sameWorker "WORKER3" "3" "192.168.80.12";
+      "rank 0 has no SSH line" = !(hasSubstring fleet "RANK0_SSH");
+      "the tp4 unit waits for the LAN of the host" =
+        hasSubstring tp4.systemd.units."dsv41-tp4.service".text
+          ''" 192.0.2."'';
+      "the tp2 head starts the model and has a watchdog" =
+        tp2.systemd.units."dsv41-tp2.service".enabled && tp2.modules.modelWatchdog.probes ? dsv41-tp2;
+      "a tp2 worker has docker access but no service" =
+        worker.users.deploy.extraGroups == [ "docker" ]
+        && !(lib.any (lib.hasPrefix "dsv41") (lib.attrNames worker.systemd.units));
+    }
+  );
 }
