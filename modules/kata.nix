@@ -9,6 +9,9 @@
 #   limits on the pod, or the VM gets only the default 2 GiB.
 # - Each emptyDir is an ext4 disk in the VM (emptydir_mode = block-plain), so
 #   Docker can use overlay2 on it. virtiofs cannot do that.
+# - The VM caches its root disk (virtio_fs_cache = always): a program starts in
+#   1 ms instead of 3 ms. So a running pod does not see an update of a mounted
+#   ConfigMap or Secret.
 # - A privileged container gets only the devices of the VM, not of the host.
 #
 # QEMU finds its firmware below /opt/kata, which is a link to the Nix store.
@@ -45,9 +48,11 @@ let
       cp -r share/kata-qemu $out/share/
       cp -L share/kata-containers/vmlinux.container share/kata-containers/kata-containers.img \
         $out/share/kata-containers/
-      sed 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
+      sed -e 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
+        -e 's/^virtio_fs_cache = .*/virtio_fs_cache = "always"/' \
         share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml > $out/kata.toml
       grep -q '^emptydir_mode = "block-plain"' $out/kata.toml
+      grep -q '^virtio_fs_cache = "always"' $out/kata.toml
       grep -q '^static_sandbox_resource_mgmt = true' $out/kata.toml
     '';
   };
