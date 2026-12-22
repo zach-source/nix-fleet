@@ -386,6 +386,15 @@ It does not cover a manual reboot. For a manual reboot, run
 `sudo nixfleet-cp-guard acquire reboot && sudo reboot`. To see the lock, run
 `sudo nixfleet-cp-guard status`.
 
+### k0s backup
+
+`modules/k0s-backup.nix` (`nixfleet.k0sBackup`) makes a daily k0s backup on a
+controller. It encrypts the archive with age, copies it to an NFS export
+(`<nfs>/k0s/<host>/`) and keeps the newest `keep` files (default 30). Set
+`recipients` (age public keys) and a different `onCalendar` on each controller.
+Run one now with `sudo systemctl start nixfleet-k0s-backup`. The restore steps
+are at the top of the module. A successful run logs `k0s backup ok:`.
+
 ### API job bounds
 
 Server options `--max-active-jobs`, `--max-completed-jobs`, and `--job-timeout`
