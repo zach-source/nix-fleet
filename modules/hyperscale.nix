@@ -25,6 +25,7 @@
 #     satellite), piraeus.io/storage=true (gets a storage pool) and
 #     nixfleet.io/hyperscale=true (kubelet --node-labels, via k0s.nix
 #     extraKubeletArgs)
+#   - with linstorEncrypted, puts LUKS2 below the disks of zpool `linstor`
 #   - nixfleet-hyperscale-zpool.service creates each configured pool once.
 #     It imports a pool that exists on the disks but not on the host. It
 #     skips a pool that is already imported.
@@ -56,12 +57,16 @@ let
   hasPools = hasLinstor || hasScratch;
 
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
-  linstorSpec = lib.escapeShellArgs (lib.concatMap (m: [ "mirror" ] ++ m) cfg.linstorMirrors);
+  luksScript = "/usr/local/bin/nixfleet-hyperscale-luks";
+  linstorDisks = lib.concatLists cfg.linstorMirrors;
+  mapped = d: if cfg.linstorEncrypted then "/dev/mapper/linstor-${baseNameOf d}" else d;
+  linstorSpec = lib.escapeShellArgs (
+    lib.concatMap (m: [ "mirror" ] ++ map mapped m) cfg.linstorMirrors
+  );
   scratchSpec = lib.escapeShellArgs ([ "mirror" ] ++ cfg.scratchMirror);
 
   execStarts = lib.concatStringsSep "\n" (
-    lib.optional hasLinstor "ExecStart=${script} linstor none ${linstorSpec}"
-    ++ lib.optionals hasScratch [
+    lib.optionals hasScratch [
       "ExecStart=${script} scratch ${
         if cfg.scratchForController then "none" else "/var/lib/k0s"
       } ${scratchSpec}"
@@ -74,6 +79,11 @@ let
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
     ]
+    # Last, so that a failure here does not keep the scratch pool away.
+    ++ lib.optional (
+      hasLinstor && cfg.linstorEncrypted
+    ) "ExecStart=${luksScript} ${lib.escapeShellArgs linstorDisks}"
+    ++ lib.optional hasLinstor "ExecStart=${script} linstor none ${linstorSpec}"
   );
 
   # Refuse a mountpoint that holds data: a mount there hides the data.
@@ -99,6 +109,18 @@ in
         /dev/disk/by-id paths. The pool has no mountpoint (-m none), because
         LINSTOR makes zvols in it. Empty creates nothing. Disks with any
         existing signature are refused, never wiped.
+      '';
+    };
+
+    linstorEncrypted = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Put LUKS2 below each disk of zpool `linstor`. The key file is
+        /etc/luks/linstor.keyfile. The first activation makes it, so the system
+        disks must be encrypted too. Without this file, the data on this host is
+        lost, and only the replicas on other hosts are left. A pool that exists
+        without LUKS is refused: destroy it and clear its disks by hand first.
       '';
     };
 
@@ -213,18 +235,21 @@ in
             exit 0
           fi
 
-          # The pool exists on the disks but the cache file is gone.
-          if zpool import -N "$pool" >/dev/null 2>&1; then
+          # The pool exists on the disks but is not imported. The LUKS devices
+          # open after the import at boot, so this is normal for zpool linstor.
+          case "$*" in */dev/mapper/*) from="-d /dev/mapper -o cachefile=none" ;; *) from= ;; esac
+          if zpool import -N $from "$pool" >/dev/null 2>&1; then
             zfs mount -a
             echo "hyperscale: imported existing zpool $pool"
             exit 0
           fi
 
-          # Check every disk before changing any of them.
+          # Check every disk before changing any of them. Ask blkid only for real
+          # signatures: for a partition, it always prints the partition entry.
           for d in "$@"; do
             [ "$d" = mirror ] && continue
             [ -b "$d" ] || { echo "hyperscale: $d is not a block device" >&2; exit 1; }
-            if [ -n "$(wipefs -n "$d")" ] || blkid -p "$d" >/dev/null 2>&1; then
+            if [ -n "$(wipefs -n "$d")" ] || [ -n "$(blkid -p -o value -s TYPE -s PTTYPE "$d")" ]; then
               echo "hyperscale: $d has an existing signature, refusing (clear it by hand):" >&2
               wipefs -n "$d" >&2 || true
               exit 1
@@ -232,8 +257,70 @@ in
           done
 
           zpool create -o ashift=12 -O compression=lz4 -O atime=off -O xattr=sa \
-            -O acltype=posixacl -m "$mountpoint" "$pool" "$@"
+            -O acltype=posixacl -m "$mountpoint" ''${from:+-o cachefile=none} "$pool" "$@"
           echo "hyperscale: created zpool $pool on $*"
+        '';
+      };
+    }
+    // lib.optionalAttrs (hasLinstor && cfg.linstorEncrypted) {
+      "${luksScript}" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+        text = ''
+          #!/bin/bash
+          # Usage: nixfleet-hyperscale-luks <disk>...
+          # Opens each disk as /dev/mapper/linstor-<name>. Formats blank disks.
+          set -euo pipefail
+          key=/etc/luks/linstor.keyfile
+
+          # Check every disk before changing any of them.
+          blank=()
+          present=()
+          luks=0
+          for d in "$@"; do
+            if [ ! -b "$d" ]; then
+              echo "hyperscale: $d is not a block device" >&2
+              continue
+            fi
+            present+=("$d")
+            if cryptsetup isLuks "$d"; then
+              luks=1
+            elif [ -n "$(wipefs -n "$d")" ] || [ -n "$(blkid -p -o value -s TYPE -s PTTYPE "$d")" ]; then
+              echo "hyperscale: $d has an existing signature, refusing (clear it by hand):" >&2
+              wipefs -n "$d" >&2 || true
+              exit 1
+            else
+              blank+=("$d")
+            fi
+          done
+
+          # A dead disk must not keep a mirrored pool away after a reboot. But a
+          # new pool needs all its disks.
+          if [ "''${#present[@]}" != "$#" ] && [ "$luks" = 0 ]; then exit 1; fi
+
+          if [ ! -s "$key" ]; then
+            [ "$luks" = 0 ] || { echo "hyperscale: $key is missing, but LUKS disks exist" >&2; exit 1; }
+            install -d -m 0700 /etc/luks
+            (umask 077; head -c 64 /dev/urandom > "$key.new")
+            sync "$key.new"
+            mv "$key.new" "$key"
+          fi
+
+          # AES-256 (XTS uses two 256-bit keys) and SHA-512, as in NSA CNSA 2.0. Do
+          # not rely on the cryptsetup defaults, which use SHA-256.
+          # The key is 64 random bytes, so a slow PBKDF adds no security.
+          for d in "''${blank[@]}"; do
+            cryptsetup luksFormat -q --type luks2 --sector-size 4096 \
+              --cipher aes-xts-plain64 --key-size 512 --hash sha512 \
+              --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --key-file "$key" "$d"
+          done
+          for d in "''${present[@]}"; do
+            name="linstor-$(basename "$d")"
+            [ -e "/dev/mapper/$name" ] || cryptsetup open --key-file "$key" "$d" "$name" ||
+              echo "hyperscale: cannot open $d" >&2
+          done
+          udevadm settle
         '';
       };
     };
@@ -267,7 +354,7 @@ in
       # --- hyperscale prerequisites (NixFleet hyperscale module) ---
       # Distro packages, so ZFS integrates with the host udev/systemd and the
       # headers match the running kernel. Match "ii" to require a full install.
-      for pkg in zfsutils-linux "linux-headers-$(uname -r)"; do
+      for pkg in zfsutils-linux "linux-headers-$(uname -r)"${lib.optionalString cfg.linstorEncrypted " cryptsetup-bin"}; do
         if ! dpkg -l "$pkg" 2>/dev/null | grep -q '^ii'; then
           echo "hyperscale: installing $pkg"
           DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" \

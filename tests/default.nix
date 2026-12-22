@@ -786,6 +786,56 @@ in
     }
   );
 
+  hyperscale-linstor-luks = mkCheck "hyperscale-linstor-luks" (
+    let
+      host =
+        encrypted:
+        ubuntuConfig [
+          ../modules/hyperscale.nix
+          ../modules/k0s.nix
+          {
+            nixfleet.modules.hyperscale = {
+              enable = true;
+              linstorEncrypted = encrypted;
+              linstorMirrors = [
+                [
+                  "/dev/disk/by-id/wwn-0xA"
+                  "/dev/disk/by-id/wwn-0xB"
+                ]
+              ];
+              scratchMirror = [
+                "/dev/disk/by-id/wwn-0xC"
+                "/dev/disk/by-id/wwn-0xD"
+              ];
+            };
+          }
+        ];
+      pool = h: h.systemd.units."nixfleet-hyperscale-zpool.service".text;
+      encrypted = pool (host true);
+    in
+    {
+      "an encrypted pool uses only the LUKS devices" =
+        hasSubstring encrypted "linstor none mirror /dev/mapper/linstor-wwn-0xA /dev/mapper/linstor-wwn-0xB"
+        && !(hasSubstring encrypted "mirror /dev/disk/by-id/wwn-0xA");
+      "the LUKS devices open before the pool, and scratch does not wait for them" =
+        occursBefore encrypted "nixfleet-hyperscale-luks /dev/disk/by-id/wwn-0xA" "linstor none mirror"
+        && occursBefore encrypted "scratch /var/lib/k0s mirror" "nixfleet-hyperscale-luks";
+      "a blank partition is not refused because of its partition entry" =
+        let
+          inherit (host true) files;
+          check = "blkid -p -o value -s TYPE -s PTTYPE";
+        in
+        hasSubstring files."/usr/local/bin/nixfleet-hyperscale-zpool".text check
+        && hasSubstring files."/usr/local/bin/nixfleet-hyperscale-luks".text check;
+      "the disks use AES-256 and SHA-512, not the cryptsetup defaults" =
+        hasSubstring (host true).files."/usr/local/bin/nixfleet-hyperscale-luks".text
+          "--cipher aes-xts-plain64 --key-size 512 --hash sha512";
+      "without the option, nothing changes for the disks" =
+        hasSubstring (pool (host false)) "linstor none mirror /dev/disk/by-id/wwn-0xA"
+        && !(hasSubstring (pool (host false)) "nixfleet-hyperscale-luks");
+    }
+  );
+
   kata-runtime = mkCheck "kata-runtime" (
     let
       modules = [
