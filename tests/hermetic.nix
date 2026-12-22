@@ -171,7 +171,6 @@ let
     "devenv.nix"
     "devenv.yaml"
     "modules"
-    "hosts"
     "netboot"
     "backends/ubuntu/compile.nix"
     "scripts/bootstrap-ubuntu.sh"
