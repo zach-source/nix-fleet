@@ -338,9 +338,9 @@ func (p *planner) declaredBond(name string) bool {
 }
 
 // memberError tells why a port cannot join a bond without a removal.
-func (p *planner) memberError(member, bond string) string {
+func (p *planner) memberError(member string) string {
 	for _, b := range p.s.bonds {
-		if b["name"] != bond && slices.Contains(splitList(b["slaves"]), member) {
+		if slices.Contains(splitList(b["slaves"]), member) {
 			return fmt.Sprintf("%s is a member of bond %s", member, b["name"])
 		}
 	}
@@ -366,7 +366,7 @@ func (p *planner) bonds() {
 			if slices.Contains(have, m) {
 				continue
 			}
-			if why := p.memberError(m, b.Name); why != "" {
+			if why := p.memberError(m); why != "" {
 				p.refuse("bond %s: %s", b.Name, why)
 			}
 			missing = append(missing, m)
