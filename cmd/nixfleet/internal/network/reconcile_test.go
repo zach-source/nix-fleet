@@ -190,9 +190,16 @@ func TestReconcilePlan(t *testing.T) {
 		scenario
 		want []string // planned writes, in order
 		kept []string // items that must be in Kept
-		note []string // items that must be in Notes
+		note []string // items that must be in Notes, with no other note
+		all  []string // when set, the full Kept list
 	}{
-		{scenario: scenario{name: "no drift"}},
+		{scenario: scenario{name: "no drift"},
+			all: []string{"port ether1: not declared", "port sfp2: not declared", "port sfp3: not declared", "port sfp4: not declared"}},
+		{scenario: scenario{name: "vlan writes are in ID order", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{30, ""}, VLAN{20, ""}) }},
+			want: []string{
+				`PUT /rest/interface/bridge/vlan {"bridge":"bridge","vlan-ids":"20"}`,
+				`PUT /rest/interface/bridge/vlan {"bridge":"bridge","vlan-ids":"30"}`,
+			}},
 		{scenario: scenario{name: "missing vlan", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{20, "lab"}) }},
 			want: []string{`PUT /rest/interface/bridge/vlan {"bridge":"bridge","comment":"lab","vlan-ids":"20"}`}},
 		{scenario: scenario{name: "vlan 1 is not created", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{1, "default"}) }}},
@@ -276,6 +283,12 @@ func TestReconcilePlan(t *testing.T) {
 						t.Fatalf("%s: %q is not in %q", label, w, want[0])
 					}
 				}
+			}
+			if len(p.Notes) != len(tt.note) {
+				t.Fatalf("notes: got %q, want %q", p.Notes, tt.note)
+			}
+			if tt.all != nil && !reflect.DeepEqual(p.Kept, tt.all) {
+				t.Fatalf("kept: got %q, want %q", p.Kept, tt.all)
 			}
 			// A port without a declared mtu has no mtu to keep.
 			if slices.ContainsFunc(p.Kept, func(s string) bool { return strings.Contains(s, "higher than 0") }) {
@@ -535,6 +548,10 @@ func TestReconcileRejects(t *testing.T) {
 		{scenario{name: "declared VLAN with a disabled entry", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{60, ""}) },
 			sw: entry(row{".id": "*X", "vlan-ids": "60", "disabled": "true"})}, "vlan 60: its static entry is disabled"},
 		{scenario{name: "range entry", cfg: tag("sfp2", 40), sw: entry(row{".id": "*R", "vlan-ids": "40-41"})}, "must not carry all"},
+		{scenario{name: "range entry where the port does not take all IDs", cfg: func(c *Config) {
+			c.Ports[0].Tagged = []int{8, 41}
+			port(c, PortSpec{Name: "sfp2", Tagged: []int{40}})
+		}, sw: entry(row{".id": "*R", "vlan-ids": "40-41", "tagged": "bridge"})}, "vlan 40-41: port sfp2 must not carry all IDs of this entry"},
 		{scenario{name: "l2mtu too small", cfg: mtu, sw: set("/interface/ethernet", "*2", "l2mtu", "9003")}, "l2mtu 9003"},
 		{scenario{name: "l2mtu of a live bond member", cfg: func(c *Config) { port(c, PortSpec{Name: "bond1", MTU: 9000}) },
 			sw: set("/interface/ethernet", "*6", "l2mtu", "1598")}, "port sfp5: l2mtu 1598"},

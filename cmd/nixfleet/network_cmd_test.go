@@ -140,6 +140,9 @@ func TestNetworkReconcile(t *testing.T) {
 			t.Fatal(err)
 		}
 		has(t, out, "Changes (1)", "port sfp1: pvid 1 -> 8", "Kept", "--apply")
+		if strings.Contains(out, "(0)") {
+			t.Fatalf("output has an empty section:\n%s", out)
+		}
 		noWrite(t)
 	})
 	t.Run("apply", func(t *testing.T) {
