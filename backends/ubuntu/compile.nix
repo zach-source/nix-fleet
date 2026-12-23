@@ -478,7 +478,7 @@ let
     Description=NixFleet Pull Mode - Fetch and apply configuration
     After=network-online.target nss-lookup.target
     Wants=network-online.target
-    Documentation=https://github.com/zach-source/nix-fleet
+    Documentation=https://github.com/stigenai/nix-fleet
     StartLimitBurst=3
     StartLimitIntervalSec=300
 
@@ -501,7 +501,7 @@ let
   pullModeTimer = ''
     [Unit]
     Description=NixFleet Pull Mode Timer
-    Documentation=https://github.com/zach-source/nix-fleet
+    Documentation=https://github.com/stigenai/nix-fleet
 
     [Timer]
     OnUnitInactiveSec=${pullCfg.interval}
@@ -532,7 +532,7 @@ let
     Description=NixFleet Node Status Server
     After=network-online.target
     Wants=network-online.target
-    Documentation=https://github.com/zach-source/nix-fleet
+    Documentation=https://github.com/stigenai/nix-fleet
 
     [Service]
     Type=simple

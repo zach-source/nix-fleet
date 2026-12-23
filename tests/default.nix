@@ -15,7 +15,7 @@
 }:
 
 let
-  # Fixture hosts. The real hosts live in zach-source/nix-fleet-hosts; these
+  # Fixture hosts. The real hosts live in stigenai/nix-fleet-hosts; these
   # turn on the same modules so that the compiled units can be checked here.
   fixtures = {
     # The head node (rank 0) of a DGX Spark pair: it gets the service units.
@@ -680,7 +680,7 @@ in
       hasSubstring pullOffScript "SELF_UNIT=" && hasSubstring pullOffScript ''"$unit" = "$SELF_UNIT"'';
   };
 
-  # Host configurations live in zach-source/nix-fleet-hosts (gti moved in
+  # Host configurations live in stigenai/nix-fleet-hosts (gti moved in
   # nix-fleet-hosts#295, all other hosts on 2026-12-20). This repo is the
   # program and must not grow host outputs again. Two repos applying one
   # host's config would race: whichever runs last wins.

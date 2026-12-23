@@ -16,7 +16,7 @@
 #
 # Storage management (e.g. ZFS quotas) is intentionally NOT handled here so the
 # module stays portable — set up the dataDir filesystem in the host config
-# (see zach-source/nix-fleet-hosts hosts/gti.nix for an example with a ZFS
+# (see stigenai/nix-fleet-hosts hosts/gti.nix for an example with a ZFS
 # dataset + 100G quota; gti's host config lives there now).
 #
 # Usage:

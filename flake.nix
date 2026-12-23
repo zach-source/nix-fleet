@@ -275,7 +275,7 @@
       );
 
       # Flake checks: backend regression tests over fixture hosts. The real
-      # hosts and their evaluation check live in zach-source/nix-fleet-hosts.
+      # hosts and their evaluation check live in stigenai/nix-fleet-hosts.
       checks = forAllSystems (
         system:
         # Backend regression tests; see tests/.

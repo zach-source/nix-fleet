@@ -71,6 +71,6 @@
 # - linear.api_key  → use LINEAR_API_KEY env var instead
 # - github.token    → use GITHUB_TOKEN env var instead
 
-sync.remote: "git+ssh://git@github.com/zach-source/nix-fleet.git"
+sync.remote: "git+ssh://git@github.com/stigenai/nix-fleet.git"
 dolt:
     shared-server: true

@@ -6,8 +6,8 @@ version: 1.0.0
 
 ## Platform-Wide Principles
 - Two repositories make the fleet. Each has one job:
-  - `zach-source/nix-fleet` (local `~/repos/workspaces/nixfleet`) is the **program**: the Go CLI, the API server, the `nixfleet.*` Nix modules and `lib.mkNixFleetConfiguration`.
-  - `zach-source/nix-fleet-hosts` (local `~/repos/workspaces/nix-fleet-hosts`) holds the **host information**: host files, inventory, host secrets, host certificates and Flux manifests. Its flake takes `nixfleet` as an input.
+  - `stigenai/nix-fleet` (local `~/repos/workspaces/nixfleet`) is the **program**: the Go CLI, the API server, the `nixfleet.*` Nix modules and `lib.mkNixFleetConfiguration`.
+  - `stigenai/nix-fleet-hosts` (local `~/repos/workspaces/nix-fleet-hosts`) holds the **host information**: host files, inventory, host secrets, host certificates and Flux manifests. Its flake takes `nixfleet` as an input.
 - A host never goes into this repository. This includes servers, Sparks, Macs, NAS and switches (Model-B hosts).
 
 ## Cross-Repository Rules
