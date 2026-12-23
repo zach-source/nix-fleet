@@ -71,6 +71,38 @@ let
     installPhase = "install -D -m 0444 vmlinux $out/vmlinux";
   };
 
+  # The Kata agent formats each emptyDir with `mkfs.ext4 -I 128`. ext4 then keeps
+  # file times in whole seconds, and a program that compares a file time with the
+  # clock fails. The agent has no option for this, so replace mkfs.ext4 in the
+  # guest image: the last -I wins. fakeroot keeps the owners and device files.
+  # The partition table stays the same, because the kernel finds it by PARTUUID.
+  image =
+    pkgs.runCommand "kata-guest-image-${version}"
+      {
+        nativeBuildInputs = with pkgs; [
+          erofs-utils
+          fakeroot
+          util-linux
+          zstd
+        ];
+      }
+      ''
+        tar --zstd -xOf ${release} --wildcards '*/share/kata-containers/kata-ubuntu-resolute.image' > image
+        read -r start size <<< "$(partx --show --noheadings -o START,SECTORS --nr 1 image)"
+        dd if=image of=root.erofs bs=512 skip=$start count=$size status=none
+        fakeroot sh -eu <<'EOF'
+        fsck.erofs --extract=root --preserve root.erofs
+        test "$(readlink root/usr/sbin/mkfs.ext4)" = mke2fs
+        rm root/usr/sbin/mkfs.ext4
+        printf '#!/bin/sh\nexec /usr/sbin/mke2fs -t ext4 "$@" -I 256\n' > root/usr/sbin/mkfs.ext4
+        chmod 0755 root/usr/sbin/mkfs.ext4
+        mkfs.erofs --quiet -zlz4hc -T0 -U 619b6f52-fc0d-478b-bb1e-24a96851c868 new.erofs root
+        EOF
+        test $(stat -c %s new.erofs) -le $((size * 512))
+        dd if=new.erofs of=image bs=512 seek=$start conv=notrunc status=none
+        install -m 0444 image $out
+      '';
+
   # The upstream binaries are static. Keep only the files that QEMU needs.
   kata = pkgs.stdenvNoCC.mkDerivation {
     pname = "kata-static-qemu";
@@ -87,7 +119,7 @@ let
       cp libexec/virtiofsd $out/libexec/
       cp runtime-rs/bin/containerd-shim-kata-v2 $out/runtime-rs/bin/
       cp -r share/kata-qemu $out/share/
-      cp -L share/kata-containers/kata-containers.img $out/share/kata-containers/
+      cp ${image} $out/share/kata-containers/kata-containers.img
       cp ${kernel}/vmlinux $out/share/kata-containers/vmlinux.container
       sed -e 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
         -e 's/^virtio_fs_cache = .*/virtio_fs_cache = "always"/' \
