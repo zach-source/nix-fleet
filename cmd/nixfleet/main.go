@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -463,13 +462,9 @@ func rollbackCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
-			generation := 0 // 0 means previous
-			if toGeneration != "previous" {
-				n, err := strconv.Atoi(toGeneration)
-				if err != nil || n < 1 {
-					return fmt.Errorf("invalid --to %q: use \"previous\" or a whole number above 0", toGeneration)
-				}
-				generation = n
+			generation, err := nix.ParseRollbackTarget(toGeneration)
+			if err != nil {
+				return fmt.Errorf("invalid --to %q: %w", toGeneration, err)
 			}
 
 			_, hosts, err := loadInventoryAndHosts(ctx)
