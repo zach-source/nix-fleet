@@ -234,6 +234,9 @@ func TestReconcilePlan(t *testing.T) {
 				i := f.row("/interface", "name", "sfp1")
 				i["mtu"], i["actual-mtu"] = "auto", ""
 			}}, note: []string{"port sfp1: the API does not report the mtu"}},
+		{scenario: scenario{name: "configured mtu higher than actual is not lowered", cfg: func(c *Config) { c.Ports[0].MTU = 9000 },
+			sw: func(f *fakeROS) { f.row("/interface/ethernet", "name", "sfp1")["mtu"] = "9500" }},
+			note: []string{"port sfp1: the configured mtu is 9500 but the actual mtu is 1500"}},
 		{scenario: scenario{name: "vlan filtering off is a note",
 			sw: func(f *fakeROS) { f.row("/interface/bridge", "name", "bridge")["vlan-filtering"] = "false" }},
 			note: []string{"vlan-filtering is off"}},
@@ -478,6 +481,8 @@ func TestReconcileRejects(t *testing.T) {
 			sw: entry(row{".id": "*X", "vlan-ids": "60", "disabled": "true"})}, "vlan 60: its static entry is disabled"},
 		{scenario{name: "range entry", cfg: tag("sfp2", 40), sw: entry(row{".id": "*R", "vlan-ids": "40-41"})}, "must not carry all"},
 		{scenario{name: "l2mtu too small", cfg: mtu, sw: set("/interface/ethernet", "*2", "l2mtu", "9003")}, "l2mtu 9003"},
+		{scenario{name: "l2mtu of a live bond member", cfg: func(c *Config) { port(c, PortSpec{Name: "bond1", MTU: 9000}) },
+			sw: set("/interface/ethernet", "*6", "l2mtu", "1598")}, "port sfp5: l2mtu 1598"},
 		{scenario{name: "l2mtu of a new bond member", cfg: func(c *Config) {
 			newBond("sfp3")(c)
 			port(c, PortSpec{Name: "bond2", MTU: 9000})
