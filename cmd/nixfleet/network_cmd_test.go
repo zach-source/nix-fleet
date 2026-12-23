@@ -101,6 +101,15 @@ func TestNetworkReconcile(t *testing.T) {
 		}
 	}
 
+	t.Run("no host", func(t *testing.T) {
+		cmd := networkCmd()
+		cmd.SetOut(io.Discard)
+		cmd.SetErr(io.Discard)
+		cmd.SetArgs([]string{"reconcile"})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "specify a host") {
+			t.Fatalf("err %v", err)
+		}
+	})
 	t.Run("unifi", func(t *testing.T) {
 		_, err := run(t, func(c *network.Config) { c.Vendor, c.Device = "unifi", "aa:bb:cc:00:00:01" }, "--apply")
 		if err == nil || !strings.Contains(err.Error(), "nixfleet-bng") || len(requests) != 0 {

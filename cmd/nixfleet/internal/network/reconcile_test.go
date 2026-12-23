@@ -20,6 +20,7 @@ type fakeROS struct {
 	writes []string
 	fail   string // path prefix of a write that returns HTTP 400
 	ignore bool   // accept each write but do not change the state
+	after  func() // runs when a write arrives
 	nextID int
 }
 
@@ -85,6 +86,13 @@ func (f *fakeROS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	b, _ := json.Marshal(body)
 	f.writes = append(f.writes, fmt.Sprintf("%s %s %s", r.Method, r.URL.Path, b))
+	if r.Header.Get("Content-Type") != "application/json" { // RouterOS needs it
+		http.Error(w, "not JSON", http.StatusUnsupportedMediaType)
+		return
+	}
+	if f.after != nil {
+		f.after()
+	}
 	if f.fail != "" && strings.HasPrefix(r.URL.Path, f.fail) {
 		http.Error(w, `{"detail":"nope"}`, http.StatusBadRequest)
 		return
@@ -190,6 +198,8 @@ func TestReconcilePlan(t *testing.T) {
 		{scenario: scenario{name: "vlan 1 is not created", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{1, "default"}) }}},
 		{scenario: scenario{name: "missing tagged membership", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 1, Tagged: []int{8}}) }},
 			want: []string{`PATCH /rest/interface/bridge/vlan/*V8 {"tagged":"bridge,sfp1,sfp2"}`}},
+		{scenario: scenario{name: "duplicate tagged ID", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{8, 8}}) }},
+			want: []string{`PATCH /rest/interface/bridge/vlan/*V8 {"tagged":"bridge,sfp1,sfp2"}`}},
 		{scenario: scenario{name: "tag on a vlan with only a dynamic entry",
 			cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{30}}) },
 			sw: func(f *fakeROS) {
@@ -263,6 +273,10 @@ func TestReconcilePlan(t *testing.T) {
 					}
 				}
 			}
+			// A port without a declared mtu has no mtu to keep.
+			if slices.ContainsFunc(p.Kept, func(s string) bool { return strings.Contains(s, "higher than 0") }) {
+				t.Fatalf("kept: %q", p.Kept)
+			}
 			if len(f.writes) != 0 {
 				t.Fatalf("a plan wrote: %q", f.writes)
 			}
@@ -335,6 +349,37 @@ func TestReconcileGuard(t *testing.T) {
 			cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{77, ""}) },
 			sw:  func(f *fakeROS) { f.row("/interface/bridge/port", ".id", "*P1")["pvid"] = "77" }},
 			refused: []string{"management port guard: vlan 77"}},
+
+		{scenario: scenario{name: "the port tagged on a new entry", cfg: func(c *Config) {
+			c.VLANs = append(c.VLANs, VLAN{20, "lab"})
+			port(c, PortSpec{Name: "ether1", PVID: 99, Tagged: []int{20}})
+		}}, refused: []string{"management port guard: vlan 20"}},
+		{scenario: scenario{name: "entry that the port is in untagged",
+			cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{8}}) },
+			sw:  func(f *fakeROS) { f.row("/interface/bridge/vlan", ".id", "*V8")["untagged"] = "ether1" }},
+			refused: []string{"management port guard: vlan 8"}},
+		{scenario: scenario{name: "second entry of the VLAN has the port tagged",
+			cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{8}}) },
+			sw: func(f *fakeROS) {
+				f.add("/interface/bridge/vlan", row{".id": "*Y", "vlan-ids": "8", "tagged": "ether1"})
+			}}, refused: []string{"management port guard: vlan 8"}},
+		// Another live bond holds a member of the management bond. The guard must
+		// refuse each write that names it, as the member check does.
+		{scenario: scenario{name: "management bond member in a new bond", cfg: func(c *Config) {
+			mgmtBond(c)
+			c.Bonds = []Bond{{"bond2", []string{"sfp5", "sfp3"}}}
+		}}, refused: []string{"bond bond2: sfp5 is a member of bond bond1", "management port guard: bond bond2: create"}},
+		{scenario: scenario{name: "management bond member in a changed bond", cfg: func(c *Config) {
+			mgmtBond(c)
+			c.Bonds = []Bond{{"bond1", []string{"sfp5", "sfp6", "sfp3"}}, {"bond2", []string{"sfp4"}}}
+		}, sw: func(f *fakeROS) {
+			f.add("/interface", row{"name": "bond2", "type": "bond"})
+			f.add("/interface/bonding", row{".id": "*C", "name": "bond2", "slaves": "sfp3"})
+		}}, refused: []string{
+			"bond bond1: sfp3 is a member of bond bond2",
+			"management port guard: bond bond1: add member sfp3",
+			"management port guard: bond bond2: add member sfp4",
+		}},
 
 		{scenario: scenario{name: "another port, another VLAN", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 8, Tagged: []int{8}, MTU: 9000}) }},
 			changes: 3},
@@ -572,6 +617,20 @@ func TestReconcileApply(t *testing.T) {
 		_, r := scenario{cfg: func(c *Config) { c.Ports[0].MTU = 9000 }, sw: func(f *fakeROS) { f.ignore = true }}.start(t)
 		done, err := apply(t, r)
 		if err == nil || !strings.Contains(err.Error(), "did not converge") || len(done) != 1 {
+			t.Fatalf("done %q, err %v", done, err)
+		}
+	})
+
+	t.Run("the check after apply refuses an item", func(t *testing.T) {
+		f, r := scenario{cfg: func(c *Config) {
+			port(c, PortSpec{Name: "sfp2", PVID: 8})
+			port(c, PortSpec{Name: "sfp3"})
+		}}.start(t)
+		f.after = func() { // sfp3 goes away, so the next plan has only a refused item
+			f.tables["/rest/interface"] = slices.DeleteFunc(f.tables["/rest/interface"], func(i row) bool { return i["name"] == "sfp3" })
+		}
+		done, err := apply(t, r)
+		if err == nil || !strings.Contains(err.Error(), "did not converge: port sfp3: not found") || len(done) != 1 {
 			t.Fatalf("done %q, err %v", done, err)
 		}
 	})

@@ -216,9 +216,6 @@ func (r *Reconciler) Apply(ctx context.Context, p Plan) (done []string, err erro
 		}
 		done = append(done, c.Desc)
 	}
-	if len(done) == 0 {
-		return nil, nil
-	}
 	after, err := r.Plan(ctx)
 	if err != nil {
 		return done, fmt.Errorf("check after apply: %w", err)
@@ -311,11 +308,9 @@ func buildPlan(cfg Config, s rosState) (Plan, error) {
 func isPort(iface rosRow) bool { return iface["type"] == "ether" || iface["type"] == "bond" }
 
 func (p *planner) addMembers(bond string, members []string) {
+	p.members[bond] = append(p.members[bond], members...) // live and declared, with repeats
 	for _, m := range members {
-		if !slices.Contains(p.members[bond], m) {
-			p.members[bond] = append(p.members[bond], m)
-			p.master[m] = bond
-		}
+		p.master[m] = bond
 	}
 }
 
