@@ -32,7 +32,7 @@ git pull
 ## Repository Boundary
 
 This repository is the **program**. Host configurations live in
-[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts)
+[stigenai/nix-fleet-hosts](https://github.com/stigenai/nix-fleet-hosts)
 (local `~/repos/workspaces/nix-fleet-hosts`). Its flake takes `nixfleet` as an
 input and calls `nixfleet.lib.mkNixFleetConfiguration`.
 

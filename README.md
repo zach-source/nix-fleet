@@ -34,13 +34,13 @@ brew install nixfleet
 ### Nix
 
 ```bash
-nix profile install github:zach-source/nix-fleet
+nix profile install github:stigenai/nix-fleet
 ```
 
 ### From Source
 
 ```bash
-git clone https://github.com/zach-source/nix-fleet.git
+git clone https://github.com/stigenai/nix-fleet.git
 cd nix-fleet
 nix develop
 go build -o nixfleet ./cmd/nixfleet
@@ -52,7 +52,7 @@ go build -o nixfleet ./cmd/nixfleet
 
 ```bash
 # On the target host
-curl -sSL https://raw.githubusercontent.com/zach-source/nix-fleet/main/scripts/bootstrap-ubuntu.sh | \
+curl -sSL https://raw.githubusercontent.com/stigenai/nix-fleet/main/scripts/bootstrap-ubuntu.sh | \
   sudo bash -s -- --deploy-user nixbot --ssh-key "ssh-ed25519 AAAA..."
 ```
 
@@ -442,7 +442,7 @@ spec:
 
 All fleet host configs, the inventory and the per-host installer configs are
 in the companion repo
-[zach-source/nix-fleet-hosts](https://github.com/zach-source/nix-fleet-hosts).
+[stigenai/nix-fleet-hosts](https://github.com/stigenai/nix-fleet-hosts).
 That repo takes this flake as its `nixfleet` input. Its hosts import the
 modules here through `nixfleetSrc`, for example
 `"${nixfleetSrc}/modules/k0s.nix"`. This repo has no hosts of its own; the

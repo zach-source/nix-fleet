@@ -5,7 +5,7 @@ version: 1.0.0
 # Host Configurations Constitution (not owned here)
 
 ## Core Principles
-- This repository does not own host configurations. They live in `zach-source/nix-fleet-hosts`.
+- This repository does not own host configurations. They live in `stigenai/nix-fleet-hosts`.
 
 ## Boundaries
 - Do not add a file under `hosts/`, `inventory/`, `secrets/` or `pki/` in this repository.

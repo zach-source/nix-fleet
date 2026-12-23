@@ -114,7 +114,7 @@ jobs:
 
             **Nix:**
             ```bash
-            nix profile install github:zach-source/nix-fleet
+            nix profile install github:stigenai/nix-fleet
             ```
 
             **Manual:**
@@ -142,7 +142,7 @@ jobs:
 
       - name: Download checksums
         run: |
-          curl -sL "https://github.com/zach-source/nix-fleet/releases/download/v${{ steps.version.outputs.VERSION }}/checksums.txt" -o checksums.txt
+          curl -sL "https://github.com/stigenai/nix-fleet/releases/download/v${{ steps.version.outputs.VERSION }}/checksums.txt" -o checksums.txt
           cat checksums.txt
 
       - name: Extract SHA256 hashes

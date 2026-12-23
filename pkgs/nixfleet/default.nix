@@ -43,7 +43,7 @@ buildGoModule rec {
 
   meta = with lib; {
     description = "Agentless fleet management with Nix";
-    homepage = "https://github.com/zach-source/nix-fleet";
+    homepage = "https://github.com/stigenai/nix-fleet";
     license = licenses.mit;
     maintainers = [ ];
     mainProgram = "nixfleet";

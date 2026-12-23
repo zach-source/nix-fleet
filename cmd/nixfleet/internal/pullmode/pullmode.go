@@ -660,7 +660,7 @@ func renderServiceUnit(config Config) string {
 Description=NixFleet Pull Mode - Fetch and apply configuration
 After=network-online.target nss-lookup.target
 Wants=network-online.target
-Documentation=https://github.com/zach-source/nix-fleet
+Documentation=https://github.com/stigenai/nix-fleet
 # Rate limit retries: max 3 attempts per 5 minutes
 StartLimitBurst=3
 StartLimitIntervalSec=300
@@ -690,7 +690,7 @@ func renderTimerUnit(config Config) string {
 
 	return fmt.Sprintf(`[Unit]
 Description=NixFleet Pull Mode Timer
-Documentation=https://github.com/zach-source/nix-fleet
+Documentation=https://github.com/stigenai/nix-fleet
 
 [Timer]
 # Use OnUnitInactiveSec to fire after service completes (success or failure)

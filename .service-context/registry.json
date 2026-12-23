@@ -1,7 +1,7 @@
 {
   "version": "1.0.0",
   "project": "nixfleet",
-  "description": "nixfleet is the program. Host configurations live in zach-source/nix-fleet-hosts.",
+  "description": "nixfleet is the program. Host configurations live in stigenai/nix-fleet-hosts.",
   "services": {
     "nixfleet-cli": {
       "paths": ["cmd/", "backends/", "pkgs/"],
