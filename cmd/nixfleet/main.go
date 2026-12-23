@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -462,14 +463,18 @@ func rollbackCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
+			generation := 0 // 0 means previous
+			if toGeneration != "previous" {
+				n, err := strconv.Atoi(toGeneration)
+				if err != nil || n < 1 {
+					return fmt.Errorf("invalid --to %q: use \"previous\" or a whole number above 0", toGeneration)
+				}
+				generation = n
+			}
+
 			_, hosts, err := loadInventoryAndHosts(ctx)
 			if err != nil {
 				return err
-			}
-
-			generation := 0 // 0 means previous
-			if toGeneration != "previous" && toGeneration != "" {
-				fmt.Sscanf(toGeneration, "%d", &generation)
 			}
 
 			if dryRun {
@@ -533,7 +538,7 @@ func rollbackCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&failOnError, "fail-on-error", false, "Return an error when any host operation fails")
-	cmd.Flags().StringVar(&toGeneration, "to", "previous", "Target generation (previous or generation number)")
+	cmd.Flags().StringVar(&toGeneration, "to", "previous", `Target generation ("previous" or a generation number above 0)`)
 
 	return cmd
 }
