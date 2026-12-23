@@ -1408,7 +1408,10 @@ evaluates with the new package set, and optionally build + deploy the result.
 
 By default only the 'nixpkgs' input is updated. Pass --input to target others
 (repeatable), or --input "" semantics are not supported — omit the flag to keep
-the default. Use --apply to roll the new closures out to all inventory hosts.`,
+the default. Use --apply to roll the new closures out to all inventory hosts.
+
+With --dry-run, the command runs no nix command and only prints what it would do,
+also with --apply. It does not show if an input has a new revision.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
@@ -1419,6 +1422,22 @@ the default. Use --apply to roll the new closures out to all inventory hosts.`,
 			evaluator, err := nix.NewEvaluator(flake)
 			if err != nil {
 				return err
+			}
+
+			if dryRun {
+				out := cmd.OutOrStdout()
+				fmt.Fprintf(out, "Would update flake inputs: %s\n", strings.Join(inputs, ", "))
+				if doApply {
+					_, hosts, err := loadInventoryAndHosts(ctx)
+					if err != nil {
+						return err
+					}
+					fmt.Fprintf(out, "Would deploy to %d host(s) if an input changes:\n", len(hosts))
+					for _, h := range hosts {
+						fmt.Fprintf(out, "  - %s (%s)\n", h.Name, h.Addr)
+					}
+				}
+				return nil
 			}
 
 			fmt.Printf("Updating flake inputs: %s\n", strings.Join(inputs, ", "))
