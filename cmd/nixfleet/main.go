@@ -2039,7 +2039,7 @@ func secretsDeployCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVarP(&identities, "identity", "i", nil, "Age identity file(s)")
+	cmd.Flags().StringSliceVar(&identities, "identity", nil, "Age identity file(s)")
 	cmd.Flags().StringVar(&secretsDir, "secrets-dir", "secrets/", "Directory containing encrypted secrets")
 
 	return cmd
@@ -2124,7 +2124,7 @@ func secretsDecryptCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVarP(&identities, "identity", "i", nil, "Age identity file(s)")
+	cmd.Flags().StringSliceVar(&identities, "identity", nil, "Age identity file(s)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output file (default: stdout)")
 
 	return cmd
