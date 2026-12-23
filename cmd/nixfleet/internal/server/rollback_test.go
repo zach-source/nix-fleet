@@ -116,7 +116,7 @@ func TestRollbackHostGeneration(t *testing.T) {
 		"generation=abc", "generation=12abc", "generation=0", "generation=-1",
 		"generation=1.5", "generation=%203", "generation=", "generation=Previous",
 		// url.Values drops a pair that does not parse. It must not become "previous".
-		"generation=%zz", "generation=3;x",
+		"generation=%zz", "generation=3;x", "generation=3&x=%zz",
 	} {
 		rec := post("?" + query)
 		if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid generation") {
