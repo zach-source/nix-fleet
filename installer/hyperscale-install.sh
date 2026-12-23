@@ -8,6 +8,7 @@
 # A disk joins later with the same p1..p3 layout, then `zpool attach`.
 #
 # Env: DISK_A DISK_B (by-id paths), HOST, MAC (mgmt NIC), SSH_KEY,
+#      MAC2 (second NIC port, optional: sets MTU 9000 on it),
 #      RPOOL_SIZE (default 200G), WIPE=1 to allow wiping disks that hold data.
 set -euo pipefail
 : "${DISK_A:?}" "${DISK_B:?}" "${HOST:?}" "${MAC:?}" "${SSH_KEY:?}"
@@ -118,6 +119,24 @@ network:
       mtu: 9000
 NET
 chmod 600 "$T/etc/netplan/01-mgmt.yaml"
+# Cilium takes the lowest MTU of all matched ports, also of a port that is down.
+if [ -n "${MAC2:-}" ]; then
+  cat > "$T/etc/netplan/02-port2.yaml" <<NET
+network:
+  version: 2
+  ethernets:
+    port2:
+      match: { macaddress: "$MAC2" }
+      optional: true
+      mtu: 9000
+NET
+  chmod 600 "$T/etc/netplan/02-port2.yaml"
+fi
+# /var/log is a ZFS dataset. journald must flush to it after the mount.
+# modules/hyperscale.nix manages the same file after the first apply.
+mkdir -p "$T/etc/systemd/system/systemd-journal-flush.service.d"
+printf '[Unit]\nAfter=zfs-mount.service\n' \
+  > "$T/etc/systemd/system/systemd-journal-flush.service.d/10-zfs-mount.conf"
 
 log "chroot: kernel, zfs, dracut, grub"
 for m in dev dev/pts proc sys sys/firmware/efi/efivars run; do mount --bind "/$m" "$T/$m"; done
