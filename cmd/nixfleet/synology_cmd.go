@@ -32,6 +32,8 @@ trusted PEM CA bundle on the CLI machine (also enables verification).
 Both modes require https = true and a host matching the certificate.
 Without either option, HTTPS does not authenticate the NAS.
 
+With --dry-run, reconcile writes nothing, also with --apply.
+
 Examples:
   nixfleet synology status znas
   nixfleet synology reconcile znas               # dry-run (default)
@@ -256,9 +258,9 @@ func synologyReconcileCmd() *cobra.Command {
 			fmt.Printf("Reconcile plan for %q:\n%s", host, plan.Render())
 
 			nothingToApply := plan.Empty()
-			if !apply {
-				if !nothingToApply {
-					fmt.Println("\n(dry-run — re-run with --apply to make changes)")
+			if !apply || dryRun {
+				if !nothingToApply || (prune && len(plan.LUNExtra) > 0) {
+					fmt.Fprintln(cmd.OutOrStdout(), "\n(dry run: run again with --apply and without --dry-run to make the changes)")
 				}
 				return nil
 			}
