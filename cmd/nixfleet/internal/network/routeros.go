@@ -1,6 +1,7 @@
 package network
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -50,9 +51,25 @@ type rosBond struct {
 }
 
 func (r *routerOS) get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.base+"/rest"+path, nil)
+	return r.do(ctx, http.MethodGet, path, nil, out)
+}
+
+// do sends one request. A nil in sends no body. A nil out ignores the answer.
+func (r *routerOS) do(ctx context.Context, method, path string, in, out any) error {
+	var reqBody io.Reader
+	if in != nil {
+		b, err := json.Marshal(in)
+		if err != nil {
+			return err
+		}
+		reqBody = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, r.base+"/rest"+path, reqBody)
 	if err != nil {
 		return err
+	}
+	if in != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 	req.SetBasicAuth(r.user, r.pass)
 	resp, err := r.http.Do(req)
@@ -64,8 +81,11 @@ func (r *routerOS) get(ctx context.Context, path string, out any) error {
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode != http.StatusOK {
+	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusCreated {
 		return fmt.Errorf("RouterOS %s: HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	if out == nil {
+		return nil
 	}
 	return json.Unmarshal(body, out)
 }
