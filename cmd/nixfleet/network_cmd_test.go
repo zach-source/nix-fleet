@@ -115,6 +115,31 @@ func TestNetworkReconcile(t *testing.T) {
 			t.Fatalf("err %v", err)
 		}
 	})
+	t.Run("two hosts", func(t *testing.T) {
+		if _, err := run(t, nil, "sw2", "--apply"); err == nil || len(requests) != 0 {
+			t.Fatalf("err %v, requests %q", err, requests)
+		}
+	})
+	t.Run("a config error is an error", func(t *testing.T) {
+		_, err := run(t, func(c *network.Config) { c.Host = "" }, "--apply")
+		if err == nil || len(requests) != 0 {
+			t.Fatalf("err %v, requests %q", err, requests)
+		}
+	})
+	t.Run("no password", func(t *testing.T) {
+		t.Setenv("NETWORK_PASSWORD", "")
+		_, err := run(t, nil, "--apply")
+		if err == nil || !strings.Contains(err.Error(), "password") || len(requests) != 0 {
+			t.Fatalf("err %v, requests %q", err, requests)
+		}
+	})
+	t.Run("notes are in the output", func(t *testing.T) {
+		out, err := run(t, func(c *network.Config) { c.Ports[0].Host = "hs-2" })
+		if err != nil {
+			t.Fatal(err)
+		}
+		has(t, out, "Notes (1)", "port sfp1: link down")
+	})
 	t.Run("unifi", func(t *testing.T) {
 		_, err := run(t, func(c *network.Config) { c.Vendor, c.Device = "unifi", "aa:bb:cc:00:00:01" }, "--apply")
 		if err == nil || !strings.Contains(err.Error(), "nixfleet-bng") || len(requests) != 0 {
@@ -150,8 +175,8 @@ func TestNetworkReconcile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		has(t, out, "Changes (1)", "port sfp1: pvid 1 -> 8", "Kept", "--apply")
-		if strings.Contains(out, "(0)") {
+		has(t, out, `Reconcile plan for "sw"`, "Changes (1)", "port sfp1: pvid 1 -> 8", "Kept", "--apply")
+		if strings.Contains(out, "(0)") || strings.Contains(out, "No changes.") {
 			t.Fatalf("output has an empty section:\n%s", out)
 		}
 		noWrite(t)

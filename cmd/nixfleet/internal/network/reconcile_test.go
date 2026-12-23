@@ -20,6 +20,7 @@ type fakeROS struct {
 	writes []string
 	fail   string // path prefix of a write that returns HTTP 400
 	noRead string // path of a GET that returns HTTP 500
+	short  string // path of a GET whose answer stops early
 	drop   string // path prefix of a write that closes the connection
 	ignore bool   // accept each write but do not change the state
 	after  func() // runs when a write arrives
@@ -78,6 +79,14 @@ func (f *fakeROS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		if r.URL.Path == f.noRead {
 			http.Error(w, "read failed", http.StatusInternalServerError)
+			return
+		}
+		if r.ContentLength != 0 || r.Header.Get("Content-Type") != "" {
+			f.t.Errorf("fake: GET %s has a body", r.URL.Path)
+		}
+		if r.URL.Path == f.short {
+			w.Header().Set("Content-Length", "100")
+			_, _ = w.Write([]byte("[]"))
 			return
 		}
 		rows, ok := f.tables[r.URL.Path]
@@ -234,6 +243,25 @@ func TestReconcilePlan(t *testing.T) {
 			want: []string{`PATCH /rest/interface/bridge/vlan/*R {"tagged":"bridge,sfp2"}`}},
 		{scenario: scenario{name: "pvid drift", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 8}) }},
 			want: []string{`PATCH /rest/interface/bridge/port/*P3 {"pvid":"8"}`}},
+		{scenario: scenario{name: "pvid back to 1", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 1}) },
+			sw: func(f *fakeROS) { f.row("/interface/bridge/port", ".id", "*P3")["pvid"] = "8" }},
+			want: []string{`PATCH /rest/interface/bridge/port/*P3 {"pvid":"1"}`}},
+		{scenario: scenario{name: "two ports on a new vlan", cfg: func(c *Config) {
+			c.VLANs = append(c.VLANs, VLAN{20, ""})
+			c.Ports[0].Tagged = []int{8, 20}
+			port(c, PortSpec{Name: "sfp2", Tagged: []int{20}})
+		}}, want: []string{`PUT /rest/interface/bridge/vlan {"bridge":"bridge","tagged":"sfp1,sfp2","vlan-ids":"20"}`}},
+		{scenario: scenario{name: "new bond without an mtu, link not known", cfg: func(c *Config) {
+			c.Bonds = append(c.Bonds, Bond{"bond2", []string{"sfp3", "sfp4"}})
+			port(c, PortSpec{Name: "bond2", Host: "hs-3"})
+		}}, want: []string{
+			`PUT /rest/interface/bonding {"mode":"802.3ad","name":"bond2","slaves":"sfp3,sfp4"}`,
+			`PUT /rest/interface/bridge/port {"bridge":"bridge","interface":"bond2","pvid":"1"}`,
+		}},
+		{scenario: scenario{name: "link up is not a note", cfg: func(c *Config) { c.Ports[0].Host = "hs-2" }}},
+		{scenario: scenario{name: "the actual mtu decides", cfg: func(c *Config) { c.Ports[0].MTU = 9000 },
+			sw: func(f *fakeROS) { f.row("/interface", "name", "sfp1")["mtu"] = "9000" }},
+			want: []string{`PATCH /rest/interface/ethernet/*2 {"mtu":"9000"}`}},
 		{scenario: scenario{name: "mtu too low", cfg: func(c *Config) { c.Ports[0].MTU = 9000 }},
 			want: []string{`PATCH /rest/interface/ethernet/*2 {"mtu":"9000"}`}},
 		{scenario: scenario{name: "bond mtu too low", cfg: func(c *Config) { port(c, PortSpec{Name: "bond1", MTU: 9000}) }},
@@ -269,7 +297,7 @@ func TestReconcilePlan(t *testing.T) {
 			note: []string{"port sfp1: the configured mtu is 9500 but the actual mtu is 1500"}},
 		{scenario: scenario{name: "vlan filtering off is a note",
 			sw: func(f *fakeROS) { f.row("/interface/bridge", "name", "bridge")["vlan-filtering"] = "false" }},
-			note: []string{"vlan-filtering is off"}},
+			note: []string{"bridge bridge: vlan-filtering is off"}},
 		{scenario: scenario{name: "limit values are accepted", sw: func(f *fakeROS) {
 			// A RouterOS bridge with vlan-filtering lists a dynamic VLAN 1.
 			f.add("/interface/bridge/vlan", row{".id": "*L", "vlan-ids": "1,4094", "dynamic": "true"})
@@ -452,6 +480,13 @@ func TestReconcileGuard(t *testing.T) {
 			changes: 3},
 		{scenario: scenario{name: "pvid of another port set to the management VLAN", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 99}) }},
 			changes: 1},
+		{scenario: scenario{name: "tag on the pvid VLAN of another port",
+			cfg: func(c *Config) {
+				c.Ports[0].PVID = 8
+				port(c, PortSpec{Name: "sfp2", Tagged: []int{8}})
+			},
+			sw: func(f *fakeROS) { f.row("/interface/bridge/port", ".id", "*P2")["pvid"] = "8" }},
+			changes: 1},
 		{scenario: scenario{name: "management port declared without drift", cfg: func(c *Config) { port(c, PortSpec{Name: "ether1", PVID: 99}) }}},
 	}
 	for _, tt := range tests {
@@ -462,6 +497,11 @@ func TestReconcileGuard(t *testing.T) {
 				t.Fatal(err)
 			}
 			containsAll(t, "refused", p.Refused, tt.refused)
+			for _, c := range p.Changes {
+				if slices.Contains(p.Refused, "management port guard: "+c.Desc) {
+					t.Fatalf("refused, but still a change: %q", c.Desc)
+				}
+			}
 			if len(tt.refused) == 0 && len(p.Changes) != tt.changes {
 				t.Fatalf("changes: %q", writes(p))
 			}
@@ -583,6 +623,9 @@ func TestReconcileRejects(t *testing.T) {
 		"new member is not ether":         bond2("bond1"),
 		"l2mtu too small":                 {"port sfp1: mtu 1500 -> 9000"},
 		"l2mtu of a live bond member":     {"port bond1: mtu 1500 -> 9000"},
+		"l2mtu only in /interface":        {"port sfp1: mtu 1500 -> 9000"},
+		"l2mtu of a live bond":            {"port bond1: mtu 1500 -> 9000"},
+		"pvid with two bridges":           {"port sfp2: pvid 1 -> 8"},
 		"l2mtu of a new bond member":      bond2("sfp3"),
 	}
 	refused := []struct {
@@ -597,6 +640,9 @@ func TestReconcileRejects(t *testing.T) {
 			sw: func(f *fakeROS) { f.tables["/rest/interface/bridge"] = []row{} }}, "exactly one bridge"},
 		{scenario{name: "two bridges", cfg: func(c *Config) { c.VLANs = append(c.VLANs, VLAN{20, ""}) },
 			sw: func(f *fakeROS) { f.add("/interface/bridge", row{".id": "*B2", "name": "br2"}) }}, "exactly one bridge"},
+		{scenario{name: "pvid with two bridges", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", PVID: 8}) },
+			sw: func(f *fakeROS) { f.add("/interface/bridge", row{".id": "*B2", "name": "br2"}) }}, "exactly one bridge"},
+		{scenario{name: "routed port with pvid 2", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp3", PVID: 2}) }}, "port sfp3: not in the bridge"},
 		{scenario{name: "routed port", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp3", PVID: 8}) }}, "port sfp3: not in the bridge"},
 		{scenario{name: "slave of a live bond with pvid", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp5", PVID: 8}) }}, "declare pvid and tagged on bond bond1"},
 		{scenario{name: "slave of a new bond with tagged", cfg: func(c *Config) {
@@ -622,6 +668,10 @@ func TestReconcileRejects(t *testing.T) {
 			f.row("/interface", "name", "sfp1")["l2mtu"] = "9003"
 			f.row("/interface/ethernet", "name", "sfp1")["l2mtu"] = "9003"
 		}}, "l2mtu 9003"},
+		{scenario{name: "l2mtu only in /interface", cfg: mtu,
+			sw: func(f *fakeROS) { f.row("/interface", "name", "sfp1")["l2mtu"] = "9003" }}, "port sfp1: l2mtu 9003"},
+		{scenario{name: "l2mtu of a live bond", cfg: func(c *Config) { port(c, PortSpec{Name: "bond1", MTU: 9000}) },
+			sw: set("/interface/bonding", "*A", "l2mtu", "1598")}, "port bond1: l2mtu 1598"},
 		{scenario{name: "l2mtu of a live bond member", cfg: func(c *Config) { port(c, PortSpec{Name: "bond1", MTU: 9000}) },
 			sw: set("/interface/ethernet", "*6", "l2mtu", "1598")}, "port sfp5: l2mtu 1598"},
 		{scenario{name: "l2mtu of a new bond member", cfg: func(c *Config) {
@@ -667,6 +717,14 @@ func TestReconcileApply(t *testing.T) {
 		`PATCH /rest/interface/bridge/port/*P3 {"pvid":"8"}`,
 		`PATCH /rest/interface/ethernet/*3 {"mtu":"9000"}`,
 	}
+	descs := []string{
+		"bond bond2: create with sfp3, sfp4",
+		"bond bond2: add to bridge bridge with pvid 20",
+		"vlan 20: create with tagged sfp2",
+		`vlan 8: tagged "bridge,sfp1" -> "bridge,sfp1,bond2"`,
+		"port sfp2: pvid 1 -> 8",
+		"port sfp2: mtu 1500 -> 9000",
+	}
 	ctx := context.Background()
 	apply := func(t *testing.T, r *Reconciler) ([]string, error) {
 		t.Helper()
@@ -683,7 +741,7 @@ func TestReconcileApply(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(f.writes, want) || len(done) != len(want) {
+		if !reflect.DeepEqual(f.writes, want) || !reflect.DeepEqual(done, descs) {
 			t.Fatalf("got  %q\nwant %q\ndone %q", f.writes, want, done)
 		}
 		if done, err := apply(t, r); err != nil || len(done) != 0 || len(f.writes) != len(want) {
@@ -721,6 +779,22 @@ func TestReconcileApply(t *testing.T) {
 			if _, err := r.Plan(ctx); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
 				t.Fatalf("%s: err %v", path, err)
 			}
+		}
+	})
+
+	t.Run("a read stops early", func(t *testing.T) {
+		// Without this error the guard would use an empty VLAN list.
+		f, r := all.start(t)
+		f.short = "/rest/interface/bridge/vlan"
+		if _, err := r.Plan(ctx); err == nil || !strings.Contains(err.Error(), "unexpected EOF") {
+			t.Fatalf("err %v", err)
+		}
+	})
+
+	t.Run("a host that is not valid", func(t *testing.T) {
+		_, r := scenario{cfg: func(c *Config) { c.Host = "bad host" }}.start(t)
+		if _, err := r.Plan(ctx); err == nil || !strings.Contains(err.Error(), "invalid character") {
+			t.Fatalf("err %v", err)
 		}
 	})
 
