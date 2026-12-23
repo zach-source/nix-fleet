@@ -396,6 +396,20 @@ controller. It encrypts the archive with age, copies it to an NFS export
 Run one now with `sudo systemctl start nixfleet-k0s-backup`. The restore steps
 are at the top of the module. A successful run logs `k0s backup ok:`.
 
+### Network switches
+
+`nixfleet network status <host>` shows the drift between a switch and
+`nixfleet.network`. It only reads. `nixfleet network reconcile <host>` prints
+the writes for VLANs, port settings (pvid, tagged, mtu) and LACP bonds. Add
+`--apply` to send them. It works on routeros switches only.
+
+It never removes an object or a value. Set `nixfleet.network.managementPort` to
+the port that carries the API traffic. Reconcile refuses each change to that
+port, and to each bond and VLAN entry that holds it. The CLI cannot find a wrong
+value, so compare it with the switch first. If one item is refused, reconcile
+writes nothing. There is no automatic undo: run `/export` on the switch before
+the first `--apply`.
+
 ### API job bounds
 
 Server options `--max-active-jobs`, `--max-completed-jobs`, and `--job-timeout`

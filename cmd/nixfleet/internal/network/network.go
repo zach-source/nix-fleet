@@ -1,8 +1,8 @@
 // Package network is the Model B backend for switches in nixfleet.
 //
 // It reads a switch through its HTTP API and compares the live state with the
-// state declared in Nix under nixfleet.network. This part only reads. It never
-// writes to a switch.
+// state declared in Nix under nixfleet.network. Fetch and Diff only read.
+// Reconciler writes to a RouterOS switch. It never removes an object.
 package network
 
 import (

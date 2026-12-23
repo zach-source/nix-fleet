@@ -99,7 +99,7 @@
           # hosts never build it.
           synology = evaluated.config.nixfleet.synology;
 
-          # Declarative switch state (Model B), compared by `nixfleet network`.
+          # Declarative switch state (Model B), read by `nixfleet network`.
           network = evaluated.config.nixfleet.network;
         };
 

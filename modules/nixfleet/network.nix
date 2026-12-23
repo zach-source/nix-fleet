@@ -1,8 +1,9 @@
 # NixFleet network-switch backend options, Model B.
 #
 # This file sets the required state of one switch: VLANs, ports and LACP
-# bonds. The nixfleet CLI reads `config.nixfleet.network`. It compares this
-# state with the live switch through the HTTP API (see
+# bonds. The nixfleet CLI reads `config.nixfleet.network`. `network status`
+# compares this state with the live switch through the HTTP API. `network
+# reconcile` writes the difference to a routeros switch (see
 # cmd/nixfleet/internal/network):
 #
 #   - routeros: the RouterOS v7 REST API on the MikroTik switch itself.

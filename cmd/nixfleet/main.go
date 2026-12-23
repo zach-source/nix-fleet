@@ -312,7 +312,7 @@ func applyCmd() *cobra.Command {
 					return fmt.Errorf("host %q uses the DSM backend; use nixfleet synology apply", host.Name)
 				}
 				if host.Base == inventory.BaseNetwork {
-					return fmt.Errorf("host %q is a network switch; use nixfleet network status", host.Name)
+					return fmt.Errorf("host %q is a network switch; use nixfleet network status or reconcile", host.Name)
 				}
 			}
 
