@@ -133,6 +133,11 @@ func fakeHost(t *testing.T) (string, func() []string) {
 	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// rollback needs a nix command on PATH. No test here runs it.
+	if err := os.WriteFile(filepath.Join(home, "nix"), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", home)
 	addr := listener.Addr().(*net.TCPAddr)
 	inventory := filepath.Join(home, "inventory.yaml")
 	for path, data := range map[string]string{
