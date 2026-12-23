@@ -1,8 +1,8 @@
 // Package network is the Model B backend for switches in nixfleet.
 //
 // It reads a switch through its HTTP API and compares the live state with the
-// state declared in Nix under nixfleet.network. This part only reads. It never
-// writes to a switch.
+// state declared in Nix under nixfleet.network. Fetch and Diff only read.
+// Reconciler writes to a RouterOS switch. It never removes an object.
 package network
 
 import (
@@ -20,19 +20,23 @@ import (
 // Config is the declared switch state, from
 // `nix eval --json .#nixfleetConfigurations.<host>.network`.
 type Config struct {
-	Enable    bool       `json:"enable"`
-	Vendor    string     `json:"vendor"` // routeros | unifi
-	Host      string     `json:"host"`
-	Port      int        `json:"port"`
-	HTTPS     bool       `json:"https"`
-	VerifyTLS bool       `json:"verifyTLS"`
-	CAFile    string     `json:"caFile"`
-	User      string     `json:"user"`
-	Site      string     `json:"site"`   // unifi only
-	Device    string     `json:"device"` // unifi only: switch MAC
-	VLANs     []VLAN     `json:"vlans"`
-	Ports     []PortSpec `json:"ports"`
-	Bonds     []Bond     `json:"bonds"`
+	Enable    bool   `json:"enable"`
+	Vendor    string `json:"vendor"` // routeros | unifi
+	Host      string `json:"host"`
+	Port      int    `json:"port"`
+	HTTPS     bool   `json:"https"`
+	VerifyTLS bool   `json:"verifyTLS"`
+	CAFile    string `json:"caFile"`
+	User      string `json:"user"`
+	Site      string `json:"site"`   // unifi only
+	Device    string `json:"device"` // unifi only: switch MAC
+	// ManagementPort is the port that carries management traffic to the API.
+	// ponytail: The config declares the value; the CLI does not detect it. A wrong
+	// value defeats the guard in reconcile. The owner must compare it with the switch.
+	ManagementPort string     `json:"managementPort"`
+	VLANs          []VLAN     `json:"vlans"`
+	Ports          []PortSpec `json:"ports"`
+	Bonds          []Bond     `json:"bonds"`
 }
 
 // VLAN is one 802.1Q VLAN.

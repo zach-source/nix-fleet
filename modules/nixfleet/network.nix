@@ -1,8 +1,9 @@
 # NixFleet network-switch backend options, Model B.
 #
 # This file sets the required state of one switch: VLANs, ports and LACP
-# bonds. The nixfleet CLI reads `config.nixfleet.network`. It compares this
-# state with the live switch through the HTTP API (see
+# bonds. The nixfleet CLI reads `config.nixfleet.network`. `network status`
+# compares this state with the live switch through the HTTP API. `network
+# reconcile` writes the difference to a routeros switch (see
 # cmd/nixfleet/internal/network):
 #
 #   - routeros: the RouterOS v7 REST API on the MikroTik switch itself.
@@ -134,6 +135,17 @@ in
       default = "";
       example = "e4:38:83:aa:bb:cc";
       description = "UniFi switch MAC address on the controller. Required for unifi.";
+    };
+    managementPort = mkOption {
+      type = types.str;
+      default = "";
+      example = "ether1";
+      description = ''
+        Port or bond that carries management traffic to the switch API.
+        `nixfleet network reconcile` refuses to change it, and it fails when this
+        value is empty. `status` does not use it. Make sure that the value is
+        correct: the CLI cannot find a wrong port.
+      '';
     };
     vlans = mkOption {
       type = types.listOf vlanType;
