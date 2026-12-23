@@ -265,3 +265,118 @@ func TestDryRunSendsNoHostWrite(t *testing.T) {
 		}
 	})
 }
+
+// The commands that cannot preview. A new command must be here or in dryRunCommands.
+var dryRunRefused = []string{
+	"cache configure", "cache keygen",
+	"juicefs bootstrap", "juicefs csi-secret", "juicefs dump", "juicefs format",
+	"juicefs keygen", "juicefs prepare-host", "juicefs secrets",
+	"k0s certmanager", "k0s init", "k0s rekey", "k0s token",
+	"os-update check", "os-update hold", "os-update unhold",
+	"pki certmanager serve", "pki deploy", "pki init", "pki init-intermediate",
+	"pki issue", "pki renew", "pki revoke", "pki trust", "pki uninstall-timer",
+	"run", "secrets deploy", "secrets edit", "secrets encrypt", "secrets keygen",
+	"server", "spire join", "spire leave", "synology get",
+}
+
+var requiredFlags = map[string][]string{
+	"nixfleet k0s certmanager":             {"--host", "h1"},
+	"nixfleet k0s kubeconfig":              {"--host", "h1"},
+	"nixfleet k0s token":                   {"--host", "h1"},
+	"nixfleet pull-mode install":           {"--repo", "r"},
+	"nixfleet pull-mode webhook-signature": {"--secret-file", "f"},
+}
+
+// stubCommand runs one command line with the RunE of the command replaced.
+// It reports if the RunE started, and the value of --dry-run that it saw.
+func stubCommand(t *testing.T, path string, args []string) (started, sawDryRun bool, err error) {
+	t.Helper()
+	root := rootCmd()
+	for _, cmd := range allCommands(root) {
+		if cmd.CommandPath() != path {
+			continue
+		}
+		cmd.Args = cobra.ArbitraryArgs
+		cmd.RunE = func(cmd *cobra.Command, _ []string) error {
+			started = true
+			sawDryRun, _ = cmd.Flags().GetBool("dry-run")
+			return nil
+		}
+	}
+	root.SetOut(io.Discard)
+	root.SetErr(io.Discard)
+	root.SetArgs(args)
+	err = root.Execute()
+	return started, sawDryRun, err
+}
+
+func TestDryRunGuard(t *testing.T) {
+	t.Cleanup(func() { rootCmd() })
+	found := map[string]bool{}
+	for _, cmd := range allCommands(rootCmd()) {
+		path := cmd.CommandPath()
+		if cmd.HasParent() && (cmd.PersistentPreRun != nil || cmd.PersistentPreRunE != nil) {
+			t.Errorf("%s: a PersistentPreRun below the root skips the --dry-run guard", path)
+		}
+		if !cmd.Runnable() {
+			continue
+		}
+		found[path] = true
+		refused := slices.Contains(dryRunRefused, strings.TrimPrefix(path, "nixfleet "))
+		if refused == dryRunCommands[path] {
+			t.Errorf("%s: must be in exactly one of dryRunCommands and dryRunRefused", path)
+			continue
+		}
+		words := append(strings.Fields(path)[1:], requiredFlags[path]...)
+		for _, row := range []struct {
+			args []string
+			dry  bool
+		}{
+			{append([]string{"--dry-run"}, words...), true},
+			{append(slices.Clone(words), "--dry-run"), true},
+			{words, false},
+			{append(slices.Clone(words), "--dry-run=false"), false},
+		} {
+			started, sawDryRun, err := stubCommand(t, path, row.args)
+			if row.dry && refused {
+				if started || err == nil || !strings.Contains(err.Error(), "does not support --dry-run") {
+					t.Errorf("%q: started=%v err=%v, want a refusal", row.args, started, err)
+				}
+			} else if !started || err != nil || sawDryRun != row.dry {
+				t.Errorf("%q: started=%v dry-run=%v err=%v", row.args, started, sawDryRun, err)
+			}
+		}
+	}
+	for path := range dryRunCommands {
+		if !found[path] {
+			t.Errorf("dryRunCommands has %q, which is not a command", path)
+		}
+	}
+	for _, name := range dryRunRefused {
+		if !found["nixfleet "+name] {
+			t.Errorf("dryRunRefused has %q, which is not a command", name)
+		}
+	}
+}
+
+func TestDryRunRefusesOutputFile(t *testing.T) {
+	t.Cleanup(func() { rootCmd() })
+	file := filepath.Join(t.TempDir(), "out")
+	out, err := runCLI(t, "--dry-run", "pki", "certmanager", "issuer", "-o", file)
+	if err == nil || !strings.Contains(err.Error(), "does not support --dry-run") {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("made the output file: %v", err)
+	}
+	for _, path := range []string{"secrets decrypt", "pki certmanager export", "k0s kubeconfig"} {
+		args := append(strings.Fields(path), requiredFlags["nixfleet "+path]...)
+		started, _, err := stubCommand(t, "nixfleet "+path, append(args, "--dry-run", "--output", file))
+		if started || err == nil {
+			t.Errorf("%s: started=%v err=%v, want a refusal", path, started, err)
+		}
+	}
+	if out, err := runCLI(t, "pki", "certmanager", "issuer", "--dry-run"); err != nil || !strings.Contains(out, "ClusterIssuer") {
+		t.Fatalf("err %v\n%s", err, out)
+	}
+}

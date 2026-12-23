@@ -85,7 +85,8 @@ It provides Ansible-like UX for:
   - Managing NixOS systems via nixosConfigurations
   - Orchestrating OS updates with reboot coordination
   - Rolling deployments with canary support`,
-		Version: version,
+		Version:           version,
+		PersistentPreRunE: refuseDryRun,
 	}
 
 	// Global flags
@@ -94,7 +95,7 @@ It provides Ansible-like UX for:
 	cmd.PersistentFlags().StringVarP(&targetHost, "host", "H", "", "Target specific host")
 	cmd.PersistentFlags().StringVarP(&targetGroup, "group", "g", "", "Target host group")
 	cmd.PersistentFlags().IntVarP(&maxParallel, "parallel", "p", 5, "Max parallel operations")
-	cmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes")
+	cmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes; a command that cannot preview refuses to run")
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output")
 
 	cmd.PersistentFlags().BoolVar(&verifyDeploy, "verify-deploy", false, "Gate deployment on preflight and configured health checks")
