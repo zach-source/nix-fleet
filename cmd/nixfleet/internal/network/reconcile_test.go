@@ -200,6 +200,10 @@ func TestReconcilePlan(t *testing.T) {
 			want: []string{`PATCH /rest/interface/bridge/vlan/*V8 {"tagged":"bridge,sfp1,sfp2"}`}},
 		{scenario: scenario{name: "duplicate tagged ID", cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{8, 8}}) }},
 			want: []string{`PATCH /rest/interface/bridge/vlan/*V8 {"tagged":"bridge,sfp1,sfp2"}`}},
+		{scenario: scenario{name: "duplicate tagged ID on a new vlan", cfg: func(c *Config) {
+			c.VLANs = append(c.VLANs, VLAN{20, ""})
+			port(c, PortSpec{Name: "sfp2", Tagged: []int{20, 20}})
+		}}, want: []string{`PUT /rest/interface/bridge/vlan {"bridge":"bridge","tagged":"sfp2","vlan-ids":"20"}`}},
 		{scenario: scenario{name: "tag on a vlan with only a dynamic entry",
 			cfg: func(c *Config) { port(c, PortSpec{Name: "sfp2", Tagged: []int{30}}) },
 			sw: func(f *fakeROS) {
@@ -311,6 +315,12 @@ func TestReconcileGuard(t *testing.T) {
 		{scenario: scenario{name: "mtu of a bond that contains the port", sw: bonded,
 			cfg: func(c *Config) { port(c, PortSpec{Name: "bondm", MTU: 9000}) }},
 			refused: []string{"management port guard: port bondm: mtu"}},
+		{scenario: scenario{name: "live member that Nix does not declare", sw: bonded,
+			cfg: func(c *Config) {
+				c.Bonds = append(c.Bonds, Bond{"bondm", []string{"sfp3"}})
+				port(c, PortSpec{Name: "bondm", MTU: 9000})
+			}},
+			refused: []string{"management port guard: bond bondm: add to bridge", "management port guard: port bondm: mtu"}},
 		{scenario: scenario{name: "port as a member of a new bond",
 			cfg: func(c *Config) { c.Bonds = append(c.Bonds, Bond{"bond2", []string{"ether1", "sfp3"}}) },
 			sw: func(f *fakeROS) { // without a bridge port, only the guard can refuse
