@@ -174,6 +174,16 @@ func TestNetworkReconcile(t *testing.T) {
 			t.Fatalf("pvid %q", pvid)
 		}
 	})
+	t.Run("--dry-run wins over --apply", func(t *testing.T) {
+		dryRun, pvid = true, "1"
+		defer func() { dryRun, pvid = false, "8" }()
+		out, err := run(t, nil, "--apply")
+		if err != nil {
+			t.Fatal(err)
+		}
+		has(t, out, "Changes (1)", "dry run")
+		noWrite(t)
+	})
 	t.Run("no change", func(t *testing.T) {
 		out, err := run(t, nil)
 		if err != nil {

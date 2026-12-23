@@ -90,7 +90,7 @@ func networkReconcileCmd() *cobra.Command {
 		Short: "Show the writes that make a RouterOS switch match Nix, optionally apply them",
 		Long: `Plan VLANs, port settings (pvid, tagged, mtu) and LACP bonds from Nix.
 
-Without --apply the command sends only GET requests. It never removes an object
+Without --apply, or with --dry-run, the command sends only GET requests. It never removes an object
 or a value, and it refuses each change to nixfleet.network.managementPort. If
 one item is refused, it writes nothing.`,
 		Args: cobra.MaximumNArgs(1),
@@ -115,9 +115,9 @@ one item is refused, it writes nothing.`,
 			if len(plan.Refused) > 0 {
 				return fmt.Errorf("%s: %d refused item(s): nothing changed", host, len(plan.Refused))
 			}
-			if !apply {
+			if !apply || dryRun {
 				if len(plan.Changes) > 0 {
-					fmt.Fprintln(out, "\n(dry run: run again with --apply to make the changes)")
+					fmt.Fprintln(out, "\n(dry run: run again with --apply and without --dry-run to make the changes)")
 				}
 				return nil
 			}
