@@ -199,6 +199,21 @@ The evaluator extracts: packages, files, users, groups, directories, systemd uni
 2. Register route in `NewServer()`
 3. Update UI in `ui/app.js` if needed
 
+### `--dry-run`
+
+With `--dry-run`, a command must make no change or refuse to run. A root
+`PersistentPreRunE` refuses each command that is not in `dryRunCommands`
+(`cmd/nixfleet/dry_run.go`). It also refuses `--output` with `--dry-run`.
+
+When you add a command, put it in one of two lists:
+
+- `dryRunCommands`, if it only reads, or if it stops before its first write when
+  `dryRun` is true.
+- `dryRunRefused` in `cmd/nixfleet/dry_run_test.go`, in all other cases.
+
+Do not set `PersistentPreRun` or `PersistentPreRunE` on a subcommand. Cobra then
+skips the guard. `TestDryRunGuard` checks these rules.
+
 ### Adding new host state
 1. Add field to `HostState` or create new struct in `state/state.go`
 2. Add gathering method (e.g., `GatherOSInfo()`)
