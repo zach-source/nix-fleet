@@ -85,7 +85,8 @@ It provides Ansible-like UX for:
   - Managing NixOS systems via nixosConfigurations
   - Orchestrating OS updates with reboot coordination
   - Rolling deployments with canary support`,
-		Version: version,
+		Version:           version,
+		PersistentPreRunE: refuseDryRun,
 	}
 
 	// Global flags
@@ -94,7 +95,7 @@ It provides Ansible-like UX for:
 	cmd.PersistentFlags().StringVarP(&targetHost, "host", "H", "", "Target specific host")
 	cmd.PersistentFlags().StringVarP(&targetGroup, "group", "g", "", "Target host group")
 	cmd.PersistentFlags().IntVarP(&maxParallel, "parallel", "p", 5, "Max parallel operations")
-	cmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes")
+	cmd.PersistentFlags().BoolVar(&dryRun, "dry-run", false, "Show what would be done without making changes; a command that cannot preview refuses to run")
 	cmd.PersistentFlags().BoolVarP(&verbose, "verbose", "v", false, "Verbose output")
 
 	cmd.PersistentFlags().BoolVar(&verifyDeploy, "verify-deploy", false, "Gate deployment on preflight and configured health checks")
@@ -466,6 +467,23 @@ func rollbackCmd() *cobra.Command {
 				return err
 			}
 
+			generation := 0 // 0 means previous
+			if toGeneration != "previous" && toGeneration != "" {
+				fmt.Sscanf(toGeneration, "%d", &generation)
+			}
+
+			if dryRun {
+				target := "previous generation"
+				if generation != 0 {
+					target = fmt.Sprintf("generation %d", generation)
+				}
+				fmt.Printf("Would roll back %d host(s) to %s:\n", len(hosts), target)
+				for _, h := range hosts {
+					fmt.Printf("  - %s (%s)\n", h.Name, h.Addr)
+				}
+				return nil
+			}
+
 			pool := ssh.NewPool(nil)
 			defer pool.Close()
 
@@ -492,11 +510,6 @@ func rollbackCmd() *cobra.Command {
 					fmt.Printf("  Connection failed: %v\n", err)
 					failedCount++
 					continue
-				}
-
-				generation := 0 // 0 means previous
-				if toGeneration != "previous" && toGeneration != "" {
-					fmt.Sscanf(toGeneration, "%d", &generation)
 				}
 
 				if err := deployer.Rollback(ctx, client, host.Base, generation); err != nil {
@@ -1203,7 +1216,7 @@ Always serial — one host at a time — to protect shared services.`,
 				fmt.Printf("  current: %s (%s)%s  free /: %d MiB  free /boot: %d MiB  target: %q\n",
 					info.CurrentVersion, info.Codename, eolNote, info.FreeRootMB, info.FreeBootMB, info.TargetRelease)
 
-				if checkOnly {
+				if checkOnly || dryRun {
 					fmt.Println()
 					continue
 				}
@@ -2039,7 +2052,7 @@ func secretsDeployCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVarP(&identities, "identity", "i", nil, "Age identity file(s)")
+	cmd.Flags().StringSliceVar(&identities, "identity", nil, "Age identity file(s)")
 	cmd.Flags().StringVar(&secretsDir, "secrets-dir", "secrets/", "Directory containing encrypted secrets")
 
 	return cmd
@@ -2124,7 +2137,7 @@ func secretsDecryptCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringSliceVarP(&identities, "identity", "i", nil, "Age identity file(s)")
+	cmd.Flags().StringSliceVar(&identities, "identity", nil, "Age identity file(s)")
 	cmd.Flags().StringVarP(&output, "output", "o", "", "Output file (default: stdout)")
 
 	return cmd
@@ -2593,7 +2606,7 @@ func driftCheckCmd() *cobra.Command {
 				}
 
 				// Update state with drift info
-				if saveState {
+				if saveState && !dryRun {
 					hostState.DriftDetected = driftCount > 0
 					hostState.DriftFiles = nil
 					for _, r := range results {
