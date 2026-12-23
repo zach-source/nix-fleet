@@ -121,6 +121,12 @@ func TestNetworkReconcile(t *testing.T) {
 			t.Fatalf("err %v, requests %q", err, requests)
 		}
 	})
+	t.Run("a plan error is an error", func(t *testing.T) {
+		out, err := run(t, func(c *network.Config) { c.ManagementPort = "" })
+		if err == nil || !strings.Contains(err.Error(), "managementPort is empty") {
+			t.Fatalf("err %v, output:\n%s", err, out)
+		}
+	})
 	t.Run("refused dry run", func(t *testing.T) {
 		out, err := run(t, func(c *network.Config) { c.Ports = append(c.Ports, network.PortSpec{Name: "sfp9"}) })
 		if err == nil {
