@@ -27,8 +27,13 @@ func TestNetworkReconcile(t *testing.T) {
 
 	var requests []string
 	pvid := "1"
+	failWrite := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests = append(requests, r.Method+" "+r.URL.Path)
+		if r.Method == http.MethodPatch && failWrite {
+			http.Error(w, "nope", http.StatusInternalServerError)
+			return
+		}
 		if r.Method == http.MethodPatch {
 			body := map[string]string{}
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -144,6 +149,14 @@ func TestNetworkReconcile(t *testing.T) {
 			t.Fatalf("output has an empty section:\n%s", out)
 		}
 		noWrite(t)
+	})
+	t.Run("a failed write is an error", func(t *testing.T) {
+		failWrite = true
+		defer func() { failWrite = false }()
+		out, err := run(t, nil, "--apply")
+		if err == nil || !strings.Contains(err.Error(), "HTTP 500") || strings.Contains(out, "applied:") {
+			t.Fatalf("err %v, output:\n%s", err, out)
+		}
 	})
 	t.Run("apply", func(t *testing.T) {
 		out, err := run(t, nil, "--apply")

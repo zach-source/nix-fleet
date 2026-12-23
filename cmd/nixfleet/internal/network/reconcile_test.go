@@ -19,6 +19,8 @@ type fakeROS struct {
 	tables map[string][]row
 	writes []string
 	fail   string // path prefix of a write that returns HTTP 400
+	noRead string // path of a GET that returns HTTP 500
+	drop   string // path prefix of a write that closes the connection
 	ignore bool   // accept each write but do not change the state
 	after  func() // runs when a write arrives
 	nextID int
@@ -74,6 +76,10 @@ func (f *fakeROS) add(table string, r row) {
 
 func (f *fakeROS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
+		if r.URL.Path == f.noRead {
+			http.Error(w, "read failed", http.StatusInternalServerError)
+			return
+		}
 		rows, ok := f.tables[r.URL.Path]
 		if !ok {
 			http.NotFound(w, r)
@@ -92,6 +98,9 @@ func (f *fakeROS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if f.after != nil {
 		f.after()
+	}
+	if f.drop != "" && strings.HasPrefix(r.URL.Path, f.drop) {
+		panic(http.ErrAbortHandler)
 	}
 	if f.fail != "" && strings.HasPrefix(r.URL.Path, f.fail) {
 		http.Error(w, `{"detail":"nope"}`, http.StatusBadRequest)
@@ -637,6 +646,33 @@ func TestReconcileApply(t *testing.T) {
 		}
 		if len(done) != 2 || !reflect.DeepEqual(f.writes, want[:3]) {
 			t.Fatalf("done %q, writes %q", done, f.writes)
+		}
+	})
+
+	t.Run("a read fails", func(t *testing.T) {
+		for _, path := range []string{"/interface", "/interface/ethernet", "/interface/bridge", "/interface/bridge/port", "/interface/bridge/vlan", "/interface/bonding"} {
+			f, r := all.start(t)
+			f.noRead = "/rest" + path
+			if _, err := r.Plan(ctx); err == nil || !strings.Contains(err.Error(), "HTTP 500") {
+				t.Fatalf("%s: err %v", path, err)
+			}
+		}
+	})
+
+	t.Run("the check after apply cannot read", func(t *testing.T) {
+		f, r := all.start(t)
+		f.after = func() { f.noRead = "/rest/interface" }
+		done, err := apply(t, r)
+		if err == nil || !strings.Contains(err.Error(), "check after apply") || len(done) != len(want) {
+			t.Fatalf("done %q, err %v", done, err)
+		}
+	})
+
+	t.Run("a write loses the connection", func(t *testing.T) {
+		f, r := scenario{cfg: all.cfg, sw: func(f *fakeROS) { f.drop = "/rest/interface/bridge/vlan" }}.start(t)
+		done, err := apply(t, r)
+		if err == nil || !strings.Contains(err.Error(), "vlan 20: create") || len(done) != 2 || !reflect.DeepEqual(f.writes, want[:3]) {
+			t.Fatalf("done %q, writes %q, err %v", done, f.writes, err)
 		}
 	})
 
