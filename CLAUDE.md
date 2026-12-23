@@ -401,7 +401,8 @@ are at the top of the module. A successful run logs `k0s backup ok:`.
 `nixfleet network status <host>` shows the drift between a switch and
 `nixfleet.network`. It only reads. `nixfleet network reconcile <host>` prints
 the writes for VLANs, port settings (pvid, tagged, mtu) and LACP bonds. Add
-`--apply` to send them. It works on routeros switches only.
+`--apply` to send them. `--dry-run` wins over `--apply`. It works on routeros
+switches only.
 
 It never removes an object or a value. Set `nixfleet.network.managementPort` to
 the port that carries the API traffic. Reconcile refuses each change to that
