@@ -776,7 +776,8 @@ in
     in
     {
       "a ZFS assertion panics the kernel, from the boot and from the activation" =
-        hasSubstring host.files."/etc/modprobe.d/spl-panic-halt.conf".text "options spl spl_panic_halt=1"
+        hasSubstring host.files."/etc/tmpfiles.d/nixfleet-spl-panic-halt.conf".text
+          "spl_panic_halt - - - - 1"
         && hasSubstring host.hooks.postActivate "/sys/module/spl/parameters/spl_panic_halt";
     }
   );

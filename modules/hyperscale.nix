@@ -206,14 +206,15 @@ in
         '';
       };
 
-      # ZFS loads in the initramfs, so this file must be there too.
-      "/etc/modprobe.d/spl-panic-halt.conf" = {
+      # At boot, after the root pool is imported. In modprobe.d it would need a new
+      # initramfs, and an assertion at that import would start a restart loop.
+      "/etc/tmpfiles.d/nixfleet-spl-panic-halt.conf" = {
         mode = "0644";
         owner = "root";
         group = "root";
         text = ''
           # Managed by NixFleet hyperscale module
-          options spl spl_panic_halt=1
+          w /sys/module/spl/parameters/spl_panic_halt - - - - 1
         '';
       };
 
@@ -464,21 +465,10 @@ in
         || echo "hyperscale: WARNING could not set zfs_arc_max"
     '';
 
-    # The files above are in place when this hook runs. It never reloads a module.
     nixfleet.hooks.postActivate = ''
       # --- ZFS (NixFleet hyperscale module) ---
       echo 1 > /sys/module/spl/parameters/spl_panic_halt 2>/dev/null \
         || echo "hyperscale: WARNING could not set spl_panic_halt"
-
-      # spl loads from the initramfs. Rebuild it when the option is not there.
-      initrd=/boot/initrd.img-$(uname -r)
-      if [ -e "$initrd" ]; then
-        listing=$({ lsinitrd "$initrd" || lsinitramfs "$initrd"; } 2>/dev/null || true)
-        if [[ $listing != *modprobe.d/spl-panic-halt.conf* ]]; then
-          echo "hyperscale: rebuilding the initramfs"
-          update-initramfs -u -k all || echo "hyperscale: WARNING update-initramfs failed"
-        fi
-      fi
     '';
   };
 }
