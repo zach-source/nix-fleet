@@ -317,6 +317,9 @@ let
       start_all()
       target.wait_for_unit("sshd.service")
       target.wait_for_open_port(22)
+      # The waits above run inside target. The controller's network can come up
+      # later, so wait until it can scan target's sshd over IPv4.
+      controller.wait_until_succeeds("ssh-keyscan -4 -T 5 target | grep . >/dev/null", timeout=120)
 
       controller.succeed(
           """
