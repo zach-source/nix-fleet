@@ -67,6 +67,8 @@ let
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
   luksScript = "/usr/local/bin/nixfleet-hyperscale-luks";
   healthScript = "/usr/local/bin/nixfleet-zpool-health";
+  podsScript = "/usr/local/bin/nixfleet-hyperscale-pods";
+  podsExt4 = hasScratch && cfg.podsExt4GiB > 0;
   linstorDisks = lib.concatLists cfg.linstorMirrors;
   mapped = d: if cfg.linstorEncrypted then "/dev/mapper/linstor-${baseNameOf d}" else d;
   linstorSpec = lib.escapeShellArgs (
@@ -81,19 +83,23 @@ let
       } ${scratchSpec}"
       (scratchDataset "ate" "/var/lib/ate")
     ]
-    ++ lib.optionals (hasScratch && cfg.scratchForController) [
-      (scratchDataset "containerd" "/var/lib/k0s/containerd")
-      (scratchDataset "pods" "/var/lib/k0s/kubelet/pods")
-    ]
+    ++ lib.optional (hasScratch && cfg.scratchForController) (
+      scratchDataset "containerd" "/var/lib/k0s/containerd"
+    )
+    ++ lib.optional (hasScratch && cfg.scratchForController && !podsExt4) (
+      scratchDataset "pods" "/var/lib/k0s/kubelet/pods"
+    )
+    # If this fails, the pods use ZFS files again and the other pools still open.
+    ++ lib.optional podsExt4 "ExecStart=-${podsScript} ${toString cfg.podsExt4GiB}"
     # A worker that already has pods keeps them in the top dataset. That is not an
     # error, because k0sworker requires this service. To convert it, stop k0s and
     # move the directory away.
-    ++ lib.optionals (hasScratch && !cfg.scratchForController) [
+    ++ lib.optionals (hasScratch && !cfg.scratchForController && !podsExt4) [
       (lib.replaceStrings [ "ExecStart=" ] [ "ExecStart=-" ] (
         scratchDataset "pods" "/var/lib/k0s/kubelet/pods"
       ))
     ]
-    ++ lib.optionals hasScratch [
+    ++ lib.optionals (hasScratch && !podsExt4) [
       # Pod volumes are throwaway data. A flush to the disk pair takes 6 to 13 ms,
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
@@ -171,6 +177,23 @@ in
 
         The pool service refuses a directory that has files. To convert a
         running controller, first stop k0s and move these directories.
+      '';
+    };
+
+    podsExt4GiB = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      example = 600;
+      description = ''
+        Size in GiB of an ext4 volume for /var/lib/k0s/kubelet/pods. It is the
+        sparse zvol scratch/pods-ext4. 0 keeps this directory on ZFS files.
+
+        Kata writes each emptyDir to a large sparse file. If such a file is on
+        ZFS, the deletion can panic the kernel (openzfs/zfs issue 17548).
+
+        To convert a server, drain it, activate and restart it. The change
+        occurs only when no pod has a volume mounted. The new volume is empty.
+        The old data stays in the dataset scratch/pods, which is not mounted.
       '';
     };
 
@@ -328,6 +351,48 @@ in
           zpool create -o ashift=12 -O compression=lz4 -O atime=off -O xattr=sa \
             -O acltype=posixacl -m "$mountpoint" ''${from:+-o cachefile=none} "$pool" "$@"
           echo "hyperscale: created zpool $pool on $*"
+        '';
+      };
+    }
+    // lib.optionalAttrs podsExt4 {
+      "${podsScript}" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+        text = ''
+          #!/bin/bash
+          # Usage: nixfleet-hyperscale-pods <GiB>
+          # Mounts the ext4 zvol scratch/pods-ext4 at /var/lib/k0s/kubelet/pods.
+          set -euo pipefail
+          pods=/var/lib/k0s/kubelet/pods
+          dev=/dev/zvol/scratch/pods-ext4
+
+          fs=$(findmnt -nro FSTYPE --mountpoint "$pods" | tail -n1 || true)
+          if [ "$fs" = ext4 ]; then exit 0; fi
+          # Each running pod has a mount here. A new mount would hide its data.
+          # The kubevirt bind comes later at boot, so its mount shows a running server.
+          if grep -q " $pods/" /proc/self/mountinfo || mountpoint -q /var/lib/kubelet/pods; then
+            echo "hyperscale: $pods changes to ext4 at the next restart"
+            exit 0
+          fi
+
+          # Pod volumes are throwaway data, so do not wait for each flush.
+          zfs list -H scratch/pods-ext4 >/dev/null 2>&1 ||
+            zfs create -s -V "$1G" -o sync=disabled scratch/pods-ext4
+          udevadm settle
+          for _ in $(seq 30); do [ -b "$dev" ] && break; sleep 1; done
+          # Clean is 0 and repaired is 1. If not, format it: the data is throwaway.
+          e2fsck -p "$dev" || [ $? = 1 ] || mkfs.ext4 -q -F -m 0 -E nodiscard -L pods "$dev"
+
+          if zfs list -H scratch/pods >/dev/null 2>&1; then
+            zfs set canmount=noauto scratch/pods
+          fi
+          if mountpoint -q "$pods"; then umount "$pods"; fi
+          mkdir -p "$pods"
+          mount -t ext4 -o noatime,discard "$dev" "$pods"
+          # The kubelet takes each directory here for a pod.
+          rmdir "$pods/lost+found" 2>/dev/null || true
+          echo "hyperscale: $pods is on ext4"
         '';
       };
     }
