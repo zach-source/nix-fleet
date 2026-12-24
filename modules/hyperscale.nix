@@ -21,6 +21,9 @@
 #   - loads the zfs module now and at boot (modules-load.d)
 #   - caps the ZFS ARC at arcMaxGiB (modprobe.d for boot, sysfs for now), so
 #     the kubelet and the VMs keep their memory
+#   - sets spl_panic_halt=1, so a failed ZFS assertion panics the kernel. With
+#     kernel.panic set, the server then restarts. Without it, the server hangs
+#     but looks healthy.
 #   - labels the k8s node piraeus.io/satellite=true (runs a LINSTOR
 #     satellite), piraeus.io/storage=true (gets a storage pool) and
 #     nixfleet.io/hyperscale=true (kubelet --node-labels, via k0s.nix
@@ -200,6 +203,17 @@ in
         text = ''
           # Managed by NixFleet hyperscale module — ZFS ARC cap (${toString cfg.arcMaxGiB} GiB)
           options zfs zfs_arc_max=${arcBytes}
+        '';
+      };
+
+      # ZFS loads in the initramfs, so this file must be there too.
+      "/etc/modprobe.d/spl-panic-halt.conf" = {
+        mode = "0644";
+        owner = "root";
+        group = "root";
+        text = ''
+          # Managed by NixFleet hyperscale module
+          options spl spl_panic_halt=1
         '';
       };
 
@@ -448,6 +462,23 @@ in
       modprobe zfs 2>/dev/null || echo "hyperscale: WARNING modprobe zfs failed"
       echo ${arcBytes} > /sys/module/zfs/parameters/zfs_arc_max 2>/dev/null \
         || echo "hyperscale: WARNING could not set zfs_arc_max"
+    '';
+
+    # The files above are in place when this hook runs. It never reloads a module.
+    nixfleet.hooks.postActivate = ''
+      # --- ZFS (NixFleet hyperscale module) ---
+      echo 1 > /sys/module/spl/parameters/spl_panic_halt 2>/dev/null \
+        || echo "hyperscale: WARNING could not set spl_panic_halt"
+
+      # spl loads from the initramfs. Rebuild it when the option is not there.
+      initrd=/boot/initrd.img-$(uname -r)
+      if [ -e "$initrd" ]; then
+        listing=$({ lsinitrd "$initrd" || lsinitramfs "$initrd"; } 2>/dev/null || true)
+        if [[ $listing != *modprobe.d/spl-panic-halt.conf* ]]; then
+          echo "hyperscale: rebuilding the initramfs"
+          update-initramfs -u -k all || echo "hyperscale: WARNING update-initramfs failed"
+        fi
+      fi
     '';
   };
 }
