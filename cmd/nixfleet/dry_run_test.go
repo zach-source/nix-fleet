@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nixfleet/nixfleet/internal/state"
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/knownhosts"
@@ -269,6 +270,36 @@ func TestDryRunSendsNoHostWrite(t *testing.T) {
 			t.Fatalf("no state write without --dry-run: %q", commands)
 		}
 	})
+
+	t.Run("kairos-os-update-dry-run", func(t *testing.T) {
+		kairosInv := filepath.Join(t.TempDir(), "kairos.yaml")
+		data := "hosts:\n  k1:\n    addr: 127.0.0.1\n    base: kairos\n    ssh_user: root\n    os_updates:\n      kairos_image: ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
+		if err := os.WriteFile(kairosInv, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		record()
+		out, err := runCLI(t, "-i", kairosInv, "-f", t.TempDir(), "os-update", "apply", "--dry-run")
+		if err != nil {
+			t.Fatalf("kairos os-update apply --dry-run: %v\n%s", err, out)
+		}
+		if cmds := record(); len(cmds) != 0 {
+			t.Fatalf("kairos os-update apply --dry-run sent commands: %v", cmds)
+		}
+		if !strings.Contains(out, "k1") || !strings.Contains(out, "stage-only") {
+			t.Fatalf("unexpected apply dry-run output:\n%s", out)
+		}
+
+		out, err = runCLI(t, "-i", kairosInv, "-f", t.TempDir(), "os-update", "rollback", "--dry-run", "--to", "ghcr.io/stigenai/k0s-kairos/base:v4.9.2@sha256:0000000000000000000000000000000000000000000000000000000000000000")
+		if err != nil {
+			t.Fatalf("kairos os-update rollback --dry-run: %v\n%s", err, out)
+		}
+		if cmds := record(); len(cmds) != 0 {
+			t.Fatalf("kairos os-update rollback --dry-run sent commands: %v", cmds)
+		}
+		if !strings.Contains(out, "k1") || !strings.Contains(out, "roll back") {
+			t.Fatalf("unexpected rollback dry-run output:\n%s", out)
+		}
+	})
 }
 
 // The commands that cannot preview. A new command must be here or in dryRunCommands.
@@ -384,4 +415,206 @@ func TestDryRunRefusesOutputFile(t *testing.T) {
 	if out, err := runCLI(t, "pki", "certmanager", "issuer", "--dry-run"); err != nil || !strings.Contains(out, "ClusterIssuer") {
 		t.Fatalf("err %v\n%s", err, out)
 	}
+}
+
+func TestResolveKairosRollbackTarget(t *testing.T) {
+	const digest1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	const imgWithDigest = "ghcr.io/stigenai/k0s-kairos/base:v4.9.3@" + digest1
+
+	t.Run("uses already digest-pinned previous_image", func(t *testing.T) {
+		got, err := resolveKairosRollbackTarget(&state.KairosState{PreviousImage: imgWithDigest}, false)
+		if err != nil || got != imgWithDigest {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, imgWithDigest)
+		}
+	})
+
+	t.Run("synthesizes digest-pinned ref from previous_image and previous_digest", func(t *testing.T) {
+		got, err := resolveKairosRollbackTarget(&state.KairosState{
+			PreviousImage:  "ghcr.io/stigenai/k0s-kairos/base:v4.9.3",
+			PreviousDigest: digest1,
+		}, false)
+		want := "ghcr.io/stigenai/k0s-kairos/base@" + digest1
+		if err != nil || got != want {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, want)
+		}
+	})
+
+	t.Run("preserves registry port when stripping tag", func(t *testing.T) {
+		got, err := resolveKairosRollbackTarget(&state.KairosState{
+			PreviousImage:  "localhost:5000/k0s-kairos/base:v4.9.3",
+			PreviousDigest: digest1,
+		}, false)
+		want := "localhost:5000/k0s-kairos/base@" + digest1
+		if err != nil || got != want {
+			t.Fatalf("got (%q, %v), want (%q, nil)", got, err, want)
+		}
+	})
+
+	t.Run("fails safely with guidance when no digest is available", func(t *testing.T) {
+		_, err := resolveKairosRollbackTarget(&state.KairosState{
+			PreviousImage: "ghcr.io/stigenai/k0s-kairos/base:v4.9.3",
+		}, false)
+		if err == nil || !strings.Contains(err.Error(), "--to") {
+			t.Fatalf("expected guidance error, got %v", err)
+		}
+	})
+
+	t.Run("allows mutable previous_image when allowMutable is true", func(t *testing.T) {
+		got, err := resolveKairosRollbackTarget(&state.KairosState{
+			PreviousImage: "ghcr.io/stigenai/k0s-kairos/base:v4.9.3",
+		}, true)
+		if err != nil || got != "ghcr.io/stigenai/k0s-kairos/base:v4.9.3" {
+			t.Fatalf("got (%q, %v)", got, err)
+		}
+	})
+}
+
+func TestKairosOSUpdateExitErrorsAndRollbackSynthesis(t *testing.T) {
+	t.Cleanup(func() { rootCmd() })
+	const digest1 = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, err := ssh.MarshalPrivateKey(key, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := &ssh.ServerConfig{PublicKeyCallback: func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
+		return nil, nil
+	}}
+	config.AddHostKey(signer)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+
+	var mu sync.Mutex
+	var stateJSON string
+	var commands []string
+
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				_, channels, requests, err := ssh.NewServerConn(c, config)
+				if err != nil {
+					return
+				}
+				go ssh.DiscardRequests(requests)
+				for newChannel := range channels {
+					ch, reqs, err := newChannel.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						defer ch.Close()
+						for req := range reqs {
+							if req.Type != "exec" {
+								_ = req.Reply(false, nil)
+								continue
+							}
+							cmd := string(req.Payload[4:])
+							mu.Lock()
+							commands = append(commands, cmd)
+							st := stateJSON
+							mu.Unlock()
+							_ = req.Reply(true, nil)
+							switch {
+							case strings.Contains(cmd, "kairos-agent state"):
+								_, _ = io.WriteString(ch, "boot: active_boot\nkairos:\n  version: v4.9.4\n  image: ghcr.io/stigenai/k0s-kairos/base:v4.9.4@sha256:2222222222222222222222222222222222222222222222222222222222222222\n")
+							case strings.Contains(cmd, "cat /proc/sys/kernel/random/boot_id"):
+								_, _ = io.WriteString(ch, "boot-2\n")
+							case strings.Contains(cmd, "if [ -e /var/lib/nixfleet/state.json ]"):
+								_, _ = io.WriteString(ch, st)
+							}
+							_, _ = ch.SendRequest("exit-status", false, binary.BigEndian.AppendUint32(nil, 0))
+							return
+						}
+					}()
+				}
+			}(conn)
+		}
+	}()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("SSH_AUTH_SOCK", "")
+	if err := os.Mkdir(filepath.Join(home, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().(*net.TCPAddr)
+	invPath := filepath.Join(home, "inventory.yaml")
+	for path, data := range map[string]string{
+		filepath.Join(home, ".ssh", "id_ed25519"):  string(pem.EncodeToMemory(block)),
+		filepath.Join(home, ".ssh", "known_hosts"): knownhosts.Line([]string{addr.String()}, signer.PublicKey()) + "\n",
+		invPath: fmt.Sprintf("hosts:\n  k1:\n    addr: 127.0.0.1\n    base: kairos\n    ssh_user: root\n    ssh_port: %d\n", addr.Port),
+	} {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("os-update apply returns non-zero error on failure", func(t *testing.T) {
+		out, err := runCLI(t, "-i", invPath, "-f", t.TempDir(), "os-update", "apply", "--image", "ghcr.io/stigenai/k0s-kairos/base:latest")
+		if err == nil || !strings.Contains(err.Error(), "1 host(s) failed") {
+			t.Fatalf("expected non-zero failure error, got err=%v\n%s", err, out)
+		}
+	})
+
+	t.Run("os-update rollback returns non-zero error on failure", func(t *testing.T) {
+		out, err := runCLI(t, "-i", invPath, "-f", t.TempDir(), "os-update", "rollback", "--yes", "--to", "ghcr.io/stigenai/k0s-kairos/base:latest")
+		if err == nil || !strings.Contains(err.Error(), "1 host(s) failed") {
+			t.Fatalf("expected non-zero failure error, got err=%v\n%s", err, out)
+		}
+	})
+
+	t.Run("os-update rollback synthesizes digest-pinned ref from previous_image + previous_digest", func(t *testing.T) {
+		mu.Lock()
+		stateJSON = fmt.Sprintf(`{"state_version":1,"base":"kairos","kairos":{"previous_image":"ghcr.io/stigenai/k0s-kairos/base:v4.9.3","previous_digest":"%s"}}`, digest1)
+		commands = nil
+		mu.Unlock()
+
+		out, err := runCLI(t, "-i", invPath, "-f", t.TempDir(), "os-update", "rollback", "--yes")
+		if err != nil {
+			t.Fatalf("expected synthesized rollback to succeed, got err=%v\n%s", err, out)
+		}
+		mu.Lock()
+		recorded := slices.Clone(commands)
+		mu.Unlock()
+		wantImg := "oci:ghcr.io/stigenai/k0s-kairos/base@" + digest1
+		if !slices.ContainsFunc(recorded, func(c string) bool {
+			return strings.Contains(c, "kairos-agent upgrade --source") && strings.Contains(c, wantImg)
+		}) {
+			t.Fatalf("expected kairos-agent upgrade with %q in commands, got %v", wantImg, recorded)
+		}
+	})
+
+	t.Run("os-update rollback fails cleanly when previous_image lacks digest and previous_digest is empty", func(t *testing.T) {
+		mu.Lock()
+		stateJSON = `{"state_version":1,"base":"kairos","kairos":{"previous_image":"ghcr.io/stigenai/k0s-kairos/base:v4.9.3"}}`
+		commands = nil
+		mu.Unlock()
+
+		out, err := runCLI(t, "-i", invPath, "-f", t.TempDir(), "os-update", "rollback", "--yes")
+		if err == nil || !strings.Contains(err.Error(), "1 host(s) failed") {
+			t.Fatalf("expected non-zero failure error, got err=%v\n%s", err, out)
+		}
+		mu.Lock()
+		recorded := slices.Clone(commands)
+		mu.Unlock()
+		if slices.ContainsFunc(recorded, func(c string) bool { return strings.Contains(c, "kairos-agent upgrade") }) {
+			t.Fatalf("must not invoke kairos-agent upgrade without digest: %v", recorded)
+		}
+	})
 }

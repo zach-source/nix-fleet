@@ -8,10 +8,12 @@ func TestNormalizeBase(t *testing.T) {
 		want string
 	}{
 		{BaseDGX, BaseUbuntu}, // DGX deploys exactly like Ubuntu
+		{BaseKairos, BaseUbuntu},
 		{BaseUbuntu, BaseUbuntu},
 		{BaseNixOS, BaseNixOS},
 		{BaseDarwin, BaseDarwin},
 		{BaseSynology, BaseSynology},
+		{BaseNetwork, BaseNetwork},
 		{"", ""},
 	}
 	for _, tt := range tests {
@@ -31,6 +33,18 @@ func TestDGXIsManagedButNotUpdated(t *testing.T) {
 	}
 }
 
+func TestKairosIsUpdatedButNotAptManaged(t *testing.T) {
+	if !SupportsOSUpdates(BaseKairos) {
+		t.Error("Kairos must support OS updates via kairos-agent")
+	}
+	if IsAptManaged(BaseKairos) {
+		t.Error("Kairos must not be apt-managed: OS updates are atomic OCI A/B images")
+	}
+	if NormalizeBase(BaseKairos) != BaseUbuntu {
+		t.Errorf("NormalizeBase(%q) = %q, want %q", BaseKairos, NormalizeBase(BaseKairos), BaseUbuntu)
+	}
+}
+
 func TestSupportsOSUpdates(t *testing.T) {
 	tests := []struct {
 		base string
@@ -38,9 +52,11 @@ func TestSupportsOSUpdates(t *testing.T) {
 	}{
 		{BaseUbuntu, true},
 		{BaseNixOS, true},
+		{BaseKairos, true},
 		{BaseDGX, false},
 		{BaseDarwin, false},
 		{BaseSynology, false},
+		{BaseNetwork, false},
 		{"", false},
 	}
 	for _, tt := range tests {
@@ -57,9 +73,11 @@ func TestIsAptManaged(t *testing.T) {
 	}{
 		{BaseUbuntu, true},
 		{BaseDGX, true},
+		{BaseKairos, false},
 		{BaseNixOS, false},
 		{BaseDarwin, false},
 		{BaseSynology, false},
+		{BaseNetwork, false},
 		{"", false},
 	}
 	for _, tt := range tests {
@@ -70,7 +88,7 @@ func TestIsAptManaged(t *testing.T) {
 }
 
 func TestHostMethodsMatchPackageFuncs(t *testing.T) {
-	for _, base := range []string{BaseUbuntu, BaseNixOS, BaseDarwin, BaseDGX, BaseSynology} {
+	for _, base := range []string{BaseUbuntu, BaseNixOS, BaseDarwin, BaseDGX, BaseKairos, BaseSynology, BaseNetwork} {
 		h := &Host{Base: base}
 		if h.SupportsOSUpdates() != SupportsOSUpdates(base) {
 			t.Errorf("Host.SupportsOSUpdates disagrees with package func for %q", base)

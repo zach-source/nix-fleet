@@ -165,11 +165,12 @@ let
 
   healthChecksData = builtins.toJSON cfg.healthChecks;
 
-  # Declarative apt package state (Ubuntu native packages)
+  # Declarative apt package state (Ubuntu native packages; skipped on immutable Kairos)
+  isKairos = cfg.host.base == "kairos";
   aptData = builtins.toJSON {
     inherit (cfg.apt) packages absent hold;
   };
-  aptManaged = cfg.apt.packages != [ ] || cfg.apt.absent != [ ] || cfg.apt.hold != [ ];
+  aptManaged = !isKairos && (cfg.apt.packages != [ ] || cfg.apt.absent != [ ] || cfg.apt.hold != [ ]);
 
   # Generate secrets payload (encrypted .age files)
   secretsPayload = pkgs.runCommand "nixfleet-secrets" { } ''
@@ -600,6 +601,105 @@ let
   };
 
   manifestHash = builtins.hashString "sha256" manifestInputs;
+
+  # Boot-time secret re-decryption script for Kairos hosts (where /run is tmpfs on every boot)
+  bootSecretsScript = pkgs.writeShellScript "nixfleet-boot-secrets" ''
+    set -euo pipefail
+
+    export PATH="$PATH:${pkgs.coreutils}/bin"
+
+    SYSTEM_LINK="''${NIXFLEET_SYSTEM_LINK:-/nix/var/nix/profiles/nixfleet/system}"
+    SECRETS_JSON="''${SYSTEM_LINK}/secrets.json"
+    SECRETS_SRC_DIR="''${SYSTEM_LINK}/secrets"
+    DEFAULT_SECRETS_DIR=${escapeShellArg (toString cfg.secrets.secretsDir)}
+    DEFAULT_SSH_HOST_KEY=${escapeShellArg (toString cfg.secrets.sshHostKeyPath)}
+    DEFAULT_AGE_KEY=${
+      escapeShellArg (
+        if cfg.secrets.ageKeyPath != null then
+          toString cfg.secrets.ageKeyPath
+        else if cfg.ageKeyPath != null then
+          toString cfg.ageKeyPath
+        else
+          "/root/.config/age/key.txt"
+      )
+    }
+    SECRETS_DIR="''${NIXFLEET_SECRETS_DIR:-$DEFAULT_SECRETS_DIR}"
+    SECRETS_MODE=${escapeShellArg cfg.secrets.mode}
+    SSH_HOST_KEY="''${NIXFLEET_SSH_HOST_KEY:-$DEFAULT_SSH_HOST_KEY}"
+    AGE_KEY="''${NIXFLEET_AGE_KEY:-$DEFAULT_AGE_KEY}"
+
+    mkdir -p "$SECRETS_DIR"
+    chmod 0711 "$SECRETS_DIR"
+
+    if [ ! -f "$SECRETS_JSON" ] || [ ! -d "$SECRETS_SRC_DIR" ]; then
+      exit 0
+    fi
+
+    SECRET_NAMES="$("${pkgs.jq}/bin/jq" -r 'keys[]' "$SECRETS_JSON")"
+    if [ -z "$SECRET_NAMES" ]; then
+      exit 0
+    fi
+
+    AGE_IDENTITY=""
+    CLEANUP_IDENTITY=false
+    TMP_SECRET=""
+    cleanup() {
+      if [ -n "$TMP_SECRET" ]; then
+        rm -f "$TMP_SECRET"
+      fi
+      if [ "$CLEANUP_IDENTITY" = "true" ] && [ -n "$AGE_IDENTITY" ]; then
+        rm -f "$AGE_IDENTITY"
+      fi
+    }
+    trap cleanup EXIT
+
+    case "$SECRETS_MODE" in
+      ssh-host-key)
+        if [ ! -r "$SSH_HOST_KEY" ]; then
+          echo "[nixfleet-boot-secrets] SSH host key not readable: $SSH_HOST_KEY" >&2
+          exit 1
+        fi
+        AGE_IDENTITY="$(mktemp "$SECRETS_DIR/.age-identity.XXXXXX")"
+        chmod 0600 "$AGE_IDENTITY"
+        CLEANUP_IDENTITY=true
+        "${pkgs.ssh-to-age}/bin/ssh-to-age" -private-key -i "$SSH_HOST_KEY" > "$AGE_IDENTITY"
+        ;;
+      age-key)
+        if [ ! -r "$AGE_KEY" ]; then
+          echo "[nixfleet-boot-secrets] age key not readable: $AGE_KEY" >&2
+          exit 1
+        fi
+        AGE_IDENTITY="$AGE_KEY"
+        ;;
+      *)
+        echo "[nixfleet-boot-secrets] unsupported secrets mode: $SECRETS_MODE" >&2
+        exit 1
+        ;;
+    esac
+
+    while IFS= read -r name; do
+      [ -n "$name" ] || continue
+      src="$SECRETS_SRC_DIR/$name.age"
+      if [ ! -f "$src" ]; then
+        echo "[nixfleet-boot-secrets] missing encrypted secret: $src" >&2
+        exit 1
+      fi
+
+      dst="$("${pkgs.jq}/bin/jq" -r --arg n "$name" '.[$n].path' "$SECRETS_JSON")"
+      mode="$("${pkgs.jq}/bin/jq" -r --arg n "$name" '.[$n].mode // "0400"' "$SECRETS_JSON")"
+      owner="$("${pkgs.jq}/bin/jq" -r --arg n "$name" '.[$n].owner // "root"' "$SECRETS_JSON")"
+      group="$("${pkgs.jq}/bin/jq" -r --arg n "$name" '.[$n].group // "root"' "$SECRETS_JSON")"
+
+      dst_dir="$(dirname "$dst")"
+      mkdir -p "$dst_dir"
+      TMP_SECRET="$(mktemp "$dst_dir/.nixfleet-secret.XXXXXX")"
+      "${pkgs.age}/bin/age" -d -i "$AGE_IDENTITY" -o "$TMP_SECRET" "$src"
+      chmod "$mode" "$TMP_SECRET"
+      chown "$owner:$group" "$TMP_SECRET"
+      mv -f "$TMP_SECRET" "$dst"
+      TMP_SECRET=""
+    done <<< "$SECRET_NAMES"
+  '';
 
   # Main activation script
   mutationLock = optionalString (cfg.mutationLockTimeout > 0) ''
@@ -1181,7 +1281,7 @@ let
     cat > "$STATE_NEW" << STATE_EOF
     {
       "hostname": "${cfg.host.name}",
-      "base": "ubuntu",
+      "base": "${cfg.host.base}",
       "current_generation": $GENERATION,
       "manifest_hash": "${manifestHash}",
       "deployment_id": "$SYSTEM_PATH",
@@ -1225,94 +1325,120 @@ let
 
 in
 {
-  # The compiled Ubuntu system
-  config.nixfleet.ubuntu = {
-    # Main system derivation
-    # Note: checksPass is evaluated to ensure assertions pass before building
-    system =
-      assert checksPass;
-      pkgs.runCommand "nixfleet-ubuntu-system-${cfg.host.name}"
-        {
-          passthru = {
-            inherit
-              packagesProfile
-              etcPayload
-              unitsDir
-              secretsPayload
-              activateScript
-              manifestHash
-              ;
-            inherit (cfg) files;
-            inherit (cfg.systemd) units;
-            inherit (cfg)
-              users
-              groups
-              directories
-              ;
-            secrets = cfg.secrets.items;
-            pullMode = if pullModeEnabled then pullModeDir else null;
-          };
-        }
-        ''
-          mkdir -p $out/bin
-          ln -s ${
-            import ../../lib/health-check.nix {
-              inherit lib pkgs;
-              checks = cfg.healthChecks;
-            }
-          } $out/bin/nixfleet-verify-health
+  # On Kairos hosts, /run is tmpfs and wiped across A/B reboots, so ensure
+  # secrets are re-decrypted before k0s units start. Use mkDefault so an external
+  # Kairos module (e.g. k0s-kairos nixfleetModules.kairos) can override cleanly.
+  config = {
+    nixfleet.systemd.units = lib.mkIf isKairos {
+      "nixfleet-boot-secrets.service" = lib.mkDefault {
+        enabled = true;
+        text = ''
+          [Unit]
+          Description=Re-decrypt NixFleet age secrets into tmpfs on Kairos boot
+          After=local-fs.target
+          Before=k0sworker.service k0scontroller.service
 
-          # Link the packages profile
-          ln -s ${packagesProfile} $out/packages
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=${bootSecretsScript}
 
-          # Link the etc payload
-          ln -s ${etcPayload} $out/etc
-
-          # Link the units
-          ln -s ${unitsDir} $out/units
-
-          # Link the secrets (encrypted)
-          ln -s ${secretsPayload} $out/secrets
-
-          # Install the activation script, resolving @systemPath@ to this
-          # derivation so activation can root the profile at itself.
-          substitute ${activateScript} $out/activate --subst-var-by systemPath "$out"
-          chmod +x $out/activate
-
-          ${optionalString cfg.state.trackManagedFiles ''
-            cp ${managedFiles} $out/nixfleet-managed-files.json
-          ''}
-
-          # Write metadata. These go through writeJSON, not an inline echo —
-          # see its definition for why.
-          cp ${writeJSON "files.json" fileMetadata} $out/files.json
-          cp ${writeJSON "units.json" unitsMetadata} $out/units.json
-          cp ${writeJSON "users.json" usersData} $out/users.json
-          cp ${writeJSON "groups.json" groupsData} $out/groups.json
-          cp ${writeJSON "directories.json" directoriesData} $out/directories.json
-          cp ${writeJSON "health-checks.json" healthChecksData} $out/health-checks.json
-          cp ${writeJSON "secrets.json" secretsMetadata} $out/secrets.json
-          cp ${writeJSON "apt.json" aptData} $out/apt.json
-
-          # Safe as an echo: a manifest hash is hex, so it has no metacharacters.
-          echo '${manifestHash}' > $out/manifest-hash
-
-          # Create bin symlinks for convenience
-          for bin in ${packagesProfile}/bin/*; do
-            ln -s "$bin" $out/bin/ 2>/dev/null || true
-          done
-
-          ${optionalString pullModeEnabled ''
-            # Include pull mode artifacts for self-update
-            mkdir -p $out/pull-mode
-            cp ${pullModeDir}/nixfleet-pull $out/bin/nixfleet-pull
-            chmod +x $out/bin/nixfleet-pull
-            cp ${pullModeDir}/nixfleet-pull.service $out/pull-mode/
-            cp ${pullModeDir}/nixfleet-pull.timer $out/pull-mode/
-          ''}
+          [Install]
+          WantedBy=multi-user.target
         '';
+      };
+    };
 
-    # Manifest hash for change detection
-    inherit manifestHash;
+    # The compiled Ubuntu/Kairos system
+    nixfleet.ubuntu = {
+      # Main system derivation
+      # Note: checksPass is evaluated to ensure assertions pass before building
+      system =
+        assert checksPass;
+        pkgs.runCommand "nixfleet-ubuntu-system-${cfg.host.name}"
+          {
+            passthru = {
+              inherit
+                packagesProfile
+                etcPayload
+                unitsDir
+                secretsPayload
+                activateScript
+                manifestHash
+                ;
+              inherit (cfg) files;
+              inherit (cfg.systemd) units;
+              inherit (cfg)
+                users
+                groups
+                directories
+                ;
+              secrets = cfg.secrets.items;
+              pullMode = if pullModeEnabled then pullModeDir else null;
+              bootSecretsScript = if isKairos then bootSecretsScript else null;
+            };
+          }
+          ''
+            mkdir -p $out/bin
+            ln -s ${
+              import ../../lib/health-check.nix {
+                inherit lib pkgs;
+                checks = cfg.healthChecks;
+              }
+            } $out/bin/nixfleet-verify-health
+
+            # Link the packages profile
+            ln -s ${packagesProfile} $out/packages
+
+            # Link the etc payload
+            ln -s ${etcPayload} $out/etc
+
+            # Link the units
+            ln -s ${unitsDir} $out/units
+
+            # Link the secrets (encrypted)
+            ln -s ${secretsPayload} $out/secrets
+
+            # Install the activation script, resolving @systemPath@ to this
+            # derivation so activation can root the profile at itself.
+            substitute ${activateScript} $out/activate --subst-var-by systemPath "$out"
+            chmod +x $out/activate
+
+            ${optionalString cfg.state.trackManagedFiles ''
+              cp ${managedFiles} $out/nixfleet-managed-files.json
+            ''}
+
+            # Write metadata. These go through writeJSON, not an inline echo —
+            # see its definition for why.
+            cp ${writeJSON "files.json" fileMetadata} $out/files.json
+            cp ${writeJSON "units.json" unitsMetadata} $out/units.json
+            cp ${writeJSON "users.json" usersData} $out/users.json
+            cp ${writeJSON "groups.json" groupsData} $out/groups.json
+            cp ${writeJSON "directories.json" directoriesData} $out/directories.json
+            cp ${writeJSON "health-checks.json" healthChecksData} $out/health-checks.json
+            cp ${writeJSON "secrets.json" secretsMetadata} $out/secrets.json
+            cp ${writeJSON "apt.json" aptData} $out/apt.json
+
+            # Safe as an echo: a manifest hash is hex, so it has no metacharacters.
+            echo '${manifestHash}' > $out/manifest-hash
+
+            # Create bin symlinks for convenience
+            for bin in ${packagesProfile}/bin/*; do
+              ln -s "$bin" $out/bin/ 2>/dev/null || true
+            done
+
+            ${optionalString pullModeEnabled ''
+              # Include pull mode artifacts for self-update
+              mkdir -p $out/pull-mode
+              cp ${pullModeDir}/nixfleet-pull $out/bin/nixfleet-pull
+              chmod +x $out/bin/nixfleet-pull
+              cp ${pullModeDir}/nixfleet-pull.service $out/pull-mode/
+              cp ${pullModeDir}/nixfleet-pull.timer $out/pull-mode/
+            ''}
+          '';
+
+      # Manifest hash for change detection
+      inherit manifestHash;
+    };
   };
 }

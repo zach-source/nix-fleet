@@ -128,7 +128,7 @@ func (u *Updater) CheckReleaseInfo(ctx context.Context, client Execer) (*Release
 // PrepareRelease readies a host for upgrade: sets the upgrade prompt to normal
 // and fully patches the current release first (a clean within-release state is a
 // precondition for a reliable release upgrade).
-func (u *Updater) PrepareRelease(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) PrepareRelease(ctx context.Context, client Execer) error {
 	// Prompt=normal so do-release-upgrade offers the next interim/LTS.
 	if _, err := client.ExecSudo(ctx, "sed -i 's/^Prompt=.*/Prompt=normal/' /etc/update-manager/release-upgrades"); err != nil {
 		return fmt.Errorf("setting release-upgrade prompt: %w", err)
@@ -155,7 +155,7 @@ func (u *Updater) PrepareRelease(ctx context.Context, client *ssh.Client) error 
 // frontend. EOL releases (which do-release-upgrade refuses) instead get a
 // codename rewrite of the apt sources + full-upgrade, gated behind AllowEOL +
 // NextCodename so it is always an explicit operator choice.
-func (u *Updater) StartReleaseUpgrade(ctx context.Context, client *ssh.Client, info *ReleaseInfo, cfg ReleaseUpgradeConfig) error {
+func (u *Updater) StartReleaseUpgrade(ctx context.Context, client Execer, info *ReleaseInfo, cfg ReleaseUpgradeConfig) error {
 	if cfg.MinFreeRootMB > 0 && info.FreeRootMB > 0 && info.FreeRootMB < cfg.MinFreeRootMB {
 		return fmt.Errorf("insufficient free space on /: %d MiB < required %d MiB", info.FreeRootMB, cfg.MinFreeRootMB)
 	}
@@ -248,7 +248,7 @@ func (u *Updater) StartReleaseUpgrade(ctx context.Context, client *ssh.Client, i
 // ReleaseUpgradeStatus polls the detached upgrade. running is true while the
 // transient unit is active; when it stops, exitCode is its main process exit
 // status (0 = success). tail is the last few log lines for progress display.
-func (u *Updater) ReleaseUpgradeStatus(ctx context.Context, client *ssh.Client, cfg ReleaseUpgradeConfig) (running bool, exitCode int, tail string, err error) {
+func (u *Updater) ReleaseUpgradeStatus(ctx context.Context, client Execer, cfg ReleaseUpgradeConfig) (running bool, exitCode int, tail string, err error) {
 	act, err := client.Exec(ctx, fmt.Sprintf("systemctl is-active %s 2>/dev/null || true", ssh.ShellQuote(cfg.Unit)))
 	if err != nil {
 		return false, -1, "", err
@@ -278,7 +278,7 @@ func (u *Updater) ReleaseUpgradeStatus(ctx context.Context, client *ssh.Client, 
 
 // WaitForReleaseUpgrade blocks until the detached upgrade finishes or ctx/deadline
 // expires, invoking onProgress with each polled log tail.
-func (u *Updater) WaitForReleaseUpgrade(ctx context.Context, client *ssh.Client, cfg ReleaseUpgradeConfig, poll time.Duration, onProgress func(tail string)) (int, error) {
+func (u *Updater) WaitForReleaseUpgrade(ctx context.Context, client Execer, cfg ReleaseUpgradeConfig, poll time.Duration, onProgress func(tail string)) (int, error) {
 	if poll <= 0 {
 		poll = 30 * time.Second
 	}
@@ -298,13 +298,17 @@ func (u *Updater) WaitForReleaseUpgrade(ctx context.Context, client *ssh.Client,
 		if !running {
 			return exit, nil
 		}
-		time.Sleep(poll)
+		select {
+		case <-ctx.Done():
+			return -1, ctx.Err()
+		case <-time.After(poll):
+		}
 	}
 }
 
 // VerifyRelease confirms the running release now matches wantVersion (a prefix
 // match, e.g. "26.04"). Returns the observed VERSION_ID.
-func (u *Updater) VerifyRelease(ctx context.Context, client *ssh.Client, wantVersion string) (bool, string, error) {
+func (u *Updater) VerifyRelease(ctx context.Context, client Execer, wantVersion string) (bool, string, error) {
 	res, err := client.Exec(ctx, ". /etc/os-release && echo \"$VERSION_ID\"")
 	if err != nil {
 		return false, "", err

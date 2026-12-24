@@ -35,6 +35,9 @@ type rawOSUpdates struct {
 	Holds                []string `yaml:"holds"`
 	MaxConcurrentReboots int      `yaml:"max_concurrent_reboots"`
 	AutoSwitch           bool     `yaml:"auto_switch"`
+	KairosImage          string   `yaml:"kairos_image"`
+	KairosRegistry       string   `yaml:"kairos_registry"`
+	AllowMutableTag      bool     `yaml:"allow_mutable_tag"`
 }
 
 type rawRollout struct {
@@ -115,6 +118,9 @@ func loadFile(inv *Inventory, path string) error {
 				Holds:                rh.OSUpdates.Holds,
 				MaxConcurrentReboots: rh.OSUpdates.MaxConcurrentReboots,
 				AutoSwitch:           rh.OSUpdates.AutoSwitch,
+				KairosImage:          rh.OSUpdates.KairosImage,
+				KairosRegistry:       rh.OSUpdates.KairosRegistry,
+				AllowMutableTag:      rh.OSUpdates.AllowMutableTag,
 			},
 			Rollout: RolloutConfig{
 				CanaryPercent:       rh.Rollout.CanaryPercent,
@@ -242,9 +248,9 @@ func (inv *Inventory) Validate() error {
 			return fmt.Errorf("host %q has no address", name)
 		}
 		switch host.Base {
-		case BaseUbuntu, BaseNixOS, BaseDGX, BaseDarwin, BaseSynology, BaseNetwork:
+		case BaseUbuntu, BaseNixOS, BaseDGX, BaseKairos, BaseDarwin, BaseSynology, BaseNetwork:
 		default:
-			return fmt.Errorf("host %q has invalid base %q (must be 'ubuntu', 'nixos', 'dgx', 'darwin' or 'synology')", name, host.Base)
+			return fmt.Errorf("host %q has invalid base %q (must be 'ubuntu', 'nixos', 'dgx', 'kairos', 'darwin', 'synology', or 'network')", name, host.Base)
 		}
 	}
 

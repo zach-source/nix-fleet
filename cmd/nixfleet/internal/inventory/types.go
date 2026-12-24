@@ -3,7 +3,7 @@ package inventory
 // Host represents a managed host in the inventory
 type Host struct {
 	Name    string `yaml:"name" json:"name"`
-	Base    string `yaml:"base" json:"base"` // "ubuntu" or "nixos"
+	Base    string `yaml:"base" json:"base"` // "ubuntu", "nixos", "dgx", "kairos", "darwin", "synology", or "network"
 	Addr    string `yaml:"addr" json:"addr"`
 	SSHUser string `yaml:"ssh_user" json:"ssh_user"`
 	SSHPort int    `yaml:"ssh_port" json:"ssh_port"`
@@ -31,6 +31,11 @@ type OSUpdateConfig struct {
 
 	// NixOS-specific
 	AutoSwitch bool `yaml:"auto_switch" json:"auto_switch"`
+
+	// Kairos-specific
+	KairosImage     string `yaml:"kairos_image" json:"kairos_image,omitempty"`
+	KairosRegistry  string `yaml:"kairos_registry" json:"kairos_registry,omitempty"`
+	AllowMutableTag bool   `yaml:"allow_mutable_tag" json:"allow_mutable_tag,omitempty"`
 }
 
 // RolloutConfig defines deployment behavior

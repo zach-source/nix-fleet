@@ -42,7 +42,7 @@ type HostState struct {
 	deploymentGuard string
 	// Identity
 	Hostname string `json:"hostname"`
-	Base     string `json:"base"` // ubuntu, nixos, darwin
+	Base     string `json:"base"` // ubuntu, nixos, darwin, dgx, kairos
 
 	// OS Information
 	OSInfo *OSInfo `json:"os_info,omitempty"`
@@ -83,10 +83,28 @@ type HostState struct {
 	// k0s Kubernetes state (for reconciliation)
 	K0s *K0sState `json:"k0s,omitempty"`
 
+	// Kairos immutable OS state
+	Kairos *KairosState `json:"kairos,omitempty"`
+
 	// Metadata
 	NixFleetVersion string    `json:"nixfleet_version"`
 	StateVersion    int       `json:"state_version"`
 	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+// KairosState tracks Kairos immutable OS image, slot, and staged upgrade state.
+type KairosState struct {
+	BootMode       string    `json:"boot_mode,omitempty"`
+	Version        string    `json:"version,omitempty"`
+	Flavor         string    `json:"flavor,omitempty"`
+	BootedImage    string    `json:"booted_image,omitempty"`
+	BootedDigest   string    `json:"booted_digest,omitempty"`
+	PreviousImage  string    `json:"previous_image,omitempty"`
+	PreviousDigest string    `json:"previous_digest,omitempty"`
+	StagedImage    string    `json:"staged_image,omitempty"`
+	StagedDigest   string    `json:"staged_digest,omitempty"`
+	StagedAt       time.Time `json:"staged_at,omitempty"`
+	StagedBootID   string    `json:"staged_boot_id,omitempty"`
 }
 
 // K0sState tracks deployed k0s resources for reconciliation
@@ -591,6 +609,15 @@ func (s *HostState) GetHostSummary() string {
 
 	if s.DriftDetected {
 		fmt.Fprintf(&sb, "Drift Detected: %d files\n", len(s.DriftFiles))
+	}
+
+	if s.Kairos != nil {
+		if s.Kairos.Version != "" || s.Kairos.BootMode != "" {
+			fmt.Fprintf(&sb, "Kairos: %s (%s)\n", s.Kairos.Version, s.Kairos.BootMode)
+		}
+		if s.Kairos.StagedImage != "" {
+			fmt.Fprintf(&sb, "Kairos Staged: %s\n", s.Kairos.StagedImage)
+		}
 	}
 
 	// Service health summary

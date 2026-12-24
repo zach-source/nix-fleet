@@ -309,6 +309,16 @@ func TestValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "valid kairos host",
+			inv: &Inventory{
+				Hosts: map[string]*Host{
+					"k1": {Name: "k1", Base: BaseKairos, Addr: "10.0.0.9"},
+				},
+				Groups: make(map[string]*Group),
+			},
+			wantErr: false,
+		},
+		{
 			name: "missing base",
 			inv: &Inventory{
 				Hosts: map[string]*Host{
@@ -359,5 +369,51 @@ func TestValidate(t *testing.T) {
 				t.Errorf("Validate() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestLoadFromFileKairosOSUpdates(t *testing.T) {
+	tmpDir := t.TempDir()
+	invFile := filepath.Join(tmpDir, "kairos.yaml")
+
+	content := `
+hosts:
+  k1:
+    name: k1
+    base: kairos
+    addr: 10.0.0.10
+    os_updates:
+      mode: manual
+      kairos_image: ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      kairos_registry: ghcr.io/stigenai/k0s-kairos
+      allow_mutable_tag: true
+`
+	if err := os.WriteFile(invFile, []byte(content), 0644); err != nil {
+		t.Fatalf("Failed to write test file: %v", err)
+	}
+
+	inv, err := LoadFromFile(invFile)
+	if err != nil {
+		t.Fatalf("LoadFromFile failed: %v", err)
+	}
+	if err := inv.Validate(); err != nil {
+		t.Fatalf("Validate failed: %v", err)
+	}
+
+	k1, ok := inv.GetHost("k1")
+	if !ok {
+		t.Fatal("Expected to find k1")
+	}
+	if k1.Base != BaseKairos {
+		t.Errorf("Base = %q, want %q", k1.Base, BaseKairos)
+	}
+	if k1.OSUpdate.KairosImage == "" {
+		t.Error("Expected KairosImage to be populated")
+	}
+	if k1.OSUpdate.KairosRegistry != "ghcr.io/stigenai/k0s-kairos" {
+		t.Errorf("KairosRegistry = %q, want ghcr.io/stigenai/k0s-kairos", k1.OSUpdate.KairosRegistry)
+	}
+	if !k1.OSUpdate.AllowMutableTag {
+		t.Error("Expected AllowMutableTag to be true")
 	}
 }

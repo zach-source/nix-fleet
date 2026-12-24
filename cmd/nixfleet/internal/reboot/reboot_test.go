@@ -2,8 +2,12 @@ package reboot
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/nixfleet/nixfleet/internal/inventory"
+	"github.com/nixfleet/nixfleet/internal/ssh"
 )
 
 func TestParseRebootWindow(t *testing.T) {
@@ -300,4 +304,146 @@ func TestRebootWindowNextWindowStartNil(t *testing.T) {
 	if !next.Equal(now) {
 		t.Error("Nil window should return input time")
 	}
+}
+
+func TestCheckRebootRequiredWithMockClient(t *testing.T) {
+	orch := NewOrchestrator(DefaultRebootConfig())
+	ctx := context.Background()
+
+	t.Run("kairos pending with matching boot_id", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{
+  "state_version": 1,
+  "base": "kairos",
+  "kairos": {
+    "booted_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.2@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "staged_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "staged_boot_id": "boot-aaa"
+  }
+}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-aaa\n", 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired: %v", err)
+		}
+		if !st.Required {
+			t.Fatal("expected reboot Required=true when staged_boot_id matches current boot_id")
+		}
+		if !strings.Contains(st.Reason, "v4.9.3") {
+			t.Fatalf("unexpected reason: %q", st.Reason)
+		}
+		if client.CommandExecuted("/var/run/reboot-required") {
+			t.Fatal("Kairos check must never query /var/run/reboot-required")
+		}
+	})
+
+	t.Run("kairos already rebooted with different boot_id", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{
+  "state_version": 1,
+  "base": "kairos",
+  "kairos": {
+    "staged_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "staged_boot_id": "boot-aaa"
+  }
+}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-bbb\n", 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired: %v", err)
+		}
+		if st.Required {
+			t.Fatalf("expected reboot Required=false after reboot to new boot_id, got %+v", st)
+		}
+	})
+
+	t.Run("kairos staged vs booted without boot_id", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{
+  "state_version": 1,
+  "base": "kairos",
+  "kairos": {
+    "booted_image": "img:v1",
+    "staged_image": "img:v2"
+  }
+}`, 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired: %v", err)
+		}
+		if !st.Required {
+			t.Fatal("expected reboot Required=true when StagedImage != BootedImage")
+		}
+	})
+
+	t.Run("kairos empty state and out-of-band kairos-staged.json fallback", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{}`, 0)
+		client.RegisterCommandOutput("if [ -f /var/lib/nixfleet/kairos-staged.json ]", `{"staged_image":"img:v2","staged_boot_id":"boot-oob"}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-oob\n", 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired: %v", err)
+		}
+		if !st.Required {
+			t.Fatal("expected reboot Required=true from kairos-staged.json fallback")
+		}
+	})
+
+	t.Run("kairos clean state", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{}`, 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired: %v", err)
+		}
+		if st.Required {
+			t.Fatalf("expected Required=false on clean state, got %+v", st)
+		}
+	})
+
+	t.Run("dgx normalizes to ubuntu reboot-required", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("test -f /var/run/reboot-required && echo 'yes' || echo 'no'", "yes\n", 0)
+		client.RegisterCommandOutput("cat /var/run/reboot-required.pkgs 2>/dev/null || true", "linux-image-generic\n", 0)
+
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseDGX)
+		if err != nil {
+			t.Fatalf("CheckRebootRequired(dgx): %v", err)
+		}
+		if !st.Required || len(st.TriggerPackages) != 1 || st.TriggerPackages[0] != "linux-image-generic" {
+			t.Fatalf("unexpected dgx status: %+v", st)
+		}
+	})
+
+	t.Run("ubuntu nixos darwin and unknown", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("test -f /var/run/reboot-required && echo 'yes' || echo 'no'", "no\n", 0)
+		st, err := orch.CheckRebootRequired(ctx, client, inventory.BaseUbuntu)
+		if err != nil || st.Required {
+			t.Fatalf("ubuntu: st=%+v err=%v", st, err)
+		}
+
+		client.RegisterCommandOutput("\n\t\tRUNNING=$(readlink /run/current-system)", "changed\n", 0)
+		st, err = orch.CheckRebootRequired(ctx, client, inventory.BaseNixOS)
+		if err != nil || !st.Required {
+			t.Fatalf("nixos: st=%+v err=%v", st, err)
+		}
+
+		client.RegisterCommandOutput("softwareupdate --list 2>&1 | grep -i restart || true", "* Label: macOS restart required\n", 0)
+		st, err = orch.CheckRebootRequired(ctx, client, inventory.BaseDarwin)
+		if err != nil || !st.Required {
+			t.Fatalf("darwin: st=%+v err=%v", st, err)
+		}
+
+		st, err = orch.CheckRebootRequired(ctx, client, "plan9")
+		if err != nil || st.Required || st.Reason != "unsupported base" {
+			t.Fatalf("unknown: st=%+v err=%v", st, err)
+		}
+	})
 }

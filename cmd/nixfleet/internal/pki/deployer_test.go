@@ -127,3 +127,62 @@ func TestDeployFileContentCertificateAndFailedWrite(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateSystemTrust(t *testing.T) {
+	d := NewDeployer(DefaultDeployConfig())
+	caPath := "/etc/nixfleet/pki/ca 'test'.crt"
+	wantCmd := "sudo cp " + ssh.ShellQuote(caPath) + " /usr/local/share/ca-certificates/nixfleet-ca.crt && sudo update-ca-certificates"
+
+	t.Run("supported bases", func(t *testing.T) {
+		for _, tc := range []struct {
+			base    string
+			wantCmd string
+		}{
+			{"ubuntu", wantCmd},
+			{"dgx", wantCmd},
+			{"kairos", wantCmd},
+			{"nixos", ""},
+			{"darwin", ""},
+		} {
+			t.Run(tc.base, func(t *testing.T) {
+				client := &fileExecutor{}
+				if err := d.updateSystemTrust(context.Background(), client, tc.base, caPath); err != nil {
+					t.Fatalf("updateSystemTrust(%q) unexpected error: %v", tc.base, err)
+				}
+				if client.command != tc.wantCmd {
+					t.Fatalf("command = %q, want %q", client.command, tc.wantCmd)
+				}
+			})
+		}
+	})
+
+	t.Run("error cases", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			base   string
+			client fileExecutor
+		}{
+			{
+				name:   "unknown base",
+				base:   "plan9",
+				client: fileExecutor{},
+			},
+			{
+				name:   "non-zero exit code",
+				base:   "kairos",
+				client: fileExecutor{result: ssh.ExecResult{ExitCode: 1}},
+			},
+			{
+				name:   "transport error",
+				base:   "ubuntu",
+				client: fileExecutor{err: errors.New("transport failed")},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := d.updateSystemTrust(context.Background(), &tc.client, tc.base, caPath); err == nil {
+					t.Fatalf("%s: expected error, got nil", tc.name)
+				}
+			})
+		}
+	})
+}

@@ -59,6 +59,26 @@ let
   # The text of that host's activation script.
   ubuntuActivation = modules: (ubuntuConfig modules).ubuntu.system.activateScript.text;
 
+  # Compile a throwaway Kairos host from `modules`.
+  kairosEval =
+    modules:
+    mkNixFleetConfiguration {
+      modules = [
+        {
+          nixfleet.host = {
+            name = "test-kairos";
+            base = "kairos";
+            addr = "127.0.0.1";
+          };
+        }
+      ]
+      ++ modules;
+    };
+
+  kairosConfig = modules: (kairosEval modules).config.nixfleet;
+  kairosActivation = modules: (kairosConfig modules).ubuntu.system.activateScript.text;
+  kairosScript = kairosActivation [ ];
+
   # A check that passes when every (label, predicate) pair holds. Failures name
   # the labels that did not hold, which is the whole value of doing this in a
   # derivation rather than as a bare `assert`.
@@ -994,4 +1014,171 @@ in
         && !(lib.any (lib.hasPrefix "dsv41") (lib.attrNames worker.systemd.units));
     }
   );
+
+  kairos-base-and-assertions = mkCheck "kairos-base-and-assertions" (
+    let
+      clean = kairosEval [ ];
+      withPackages = kairosEval [ { nixfleet.apt.packages = [ "htop" ]; } ];
+      withAbsent = kairosEval [ { nixfleet.apt.absent = [ "snapd" ]; } ];
+      withHold = kairosEval [ { nixfleet.apt.hold = [ "linux-image-generic" ]; } ];
+      failsAptAssertion =
+        eval:
+        lib.any (a: !a.assertion && hasSubstring a.message "nixfleet.apt") eval.config.assertions
+        && !(builtins.tryEval (builtins.deepSeq eval.system.drvPath true)).success;
+    in
+    {
+      "host.base accepts kairos" = clean.config.nixfleet.host.base == "kairos";
+      "minimal kairos host passes all assertions and builds a system drv" =
+        lib.all (a: a.assertion) clean.config.assertions
+        && (builtins.tryEval (builtins.deepSeq clean.system.drvPath true)).success;
+      "kairos rejects nixfleet.apt.packages" = failsAptAssertion withPackages;
+      "kairos rejects nixfleet.apt.absent" = failsAptAssertion withAbsent;
+      "kairos rejects nixfleet.apt.hold" = failsAptAssertion withHold;
+    }
+  );
+
+  kairos-state-and-skip-apt = mkCheck "kairos-state-and-skip-apt" (
+    let
+      ubuntuWithApt = ubuntuActivation [ { nixfleet.apt.packages = [ "htop" ]; } ];
+    in
+    {
+      "kairos activation records base = kairos in state.json" =
+        hasSubstring kairosScript ''"base": "kairos"'' && !(hasSubstring kairosScript ''"base": "ubuntu"'');
+      "ubuntu activation keeps base = ubuntu in state.json" = hasSubstring (ubuntuActivation
+        [ ]
+      ) ''"base": "ubuntu"'';
+      "kairos activation skips Step 9b apt reconciliation" =
+        !(hasSubstring kairosScript "Reconciling declarative apt packages...")
+        && !(hasSubstring kairosScript "apt-get")
+        && !(hasSubstring kairosScript "apt-mark");
+      "ubuntu activation still reconciles declarative apt packages" =
+        hasSubstring ubuntuWithApt "Reconciling declarative apt packages...";
+    }
+  );
+
+  kairos-boot-secrets-unit = mkCheck "kairos-boot-secrets-unit" (
+    let
+      kairosUnits = (kairosConfig [ ]).systemd.units;
+      ubuntuUnits = (ubuntuConfig [ ]).systemd.units;
+      bootUnit = kairosUnits."nixfleet-boot-secrets.service";
+    in
+    {
+      "kairos emits nixfleet-boot-secrets.service enabled by default" =
+        kairosUnits ? "nixfleet-boot-secrets.service" && bootUnit.enabled;
+      "kairos boot-secrets unit orders after local-fs and before k0s units" =
+        hasSubstring bootUnit.text "After=local-fs.target"
+        && hasSubstring bootUnit.text "Before=k0sworker.service k0scontroller.service"
+        && hasSubstring bootUnit.text "WantedBy=multi-user.target"
+        && hasSubstring bootUnit.text "Type=oneshot"
+        && hasSubstring bootUnit.text "RemainAfterExit=yes";
+      "kairos boot-secrets unit is recorded in the managed-units ledger" =
+        lib.elem "nixfleet-boot-secrets.service" (ledgerUnits kairosScript);
+      "ubuntu hosts do not emit nixfleet-boot-secrets.service or alter ledger" =
+        !(ubuntuUnits ? "nixfleet-boot-secrets.service")
+        && !(lib.elem "nixfleet-boot-secrets.service" (ledgerUnits (ubuntuActivation [ ])));
+    }
+  );
+
+  kairos-boot-secrets-script =
+    let
+      mkScriptHost =
+        mode:
+        mkNixFleetConfiguration {
+          system = pkgs.stdenv.hostPlatform.system;
+          modules = [
+            {
+              nixfleet.host = {
+                name = "test-kairos";
+                base = "kairos";
+                addr = "127.0.0.1";
+              };
+              nixfleet.secrets.mode = mode;
+            }
+          ];
+        };
+      sshScript = (mkScriptHost "ssh-host-key").config.nixfleet.ubuntu.system.bootSecretsScript;
+      ageScript = (mkScriptHost "age-key").config.nixfleet.ubuntu.system.bootSecretsScript;
+    in
+    assert sshScript != null && ageScript != null;
+    pkgs.runCommand "check-kairos-boot-secrets-script"
+      {
+        nativeBuildInputs = [
+          pkgs.age
+          pkgs.bash
+          pkgs.coreutils
+          pkgs.jq
+          pkgs.openssh
+          pkgs.ssh-to-age
+        ];
+      }
+      ''
+        bash -n ${sshScript}
+        bash -n ${ageScript}
+        grep -q 'chmod 0711' ${sshScript}
+        if grep -q 'chmod 0700' ${sshScript}; then
+          echo "unexpected 0700 secrets dir mode in bootSecretsScript" >&2
+          exit 1
+        fi
+
+        mkdir -p sys-age/secrets sys-ssh/secrets bin
+        cat > bin/chown <<'EOF'
+        #!/bin/sh
+        exit 0
+        EOF
+        chmod +x bin/chown
+
+        # Exercise age-key mode
+        age-keygen -o key.txt 2>pub.txt
+        PUB_AGE=$(grep -oE 'age1[0-9a-z]+' pub.txt)
+        printf 'top-secret-token\n' | age -r "$PUB_AGE" -o sys-age/secrets/api-token.age
+        cat > sys-age/secrets.json <<EOF
+        {
+          "api-token": {
+            "path": "$PWD/run-age/api-token",
+            "mode": "0400",
+            "owner": "root",
+            "group": "root"
+          }
+        }
+        EOF
+
+        PATH="$PWD/bin:$PATH" \
+          NIXFLEET_SYSTEM_LINK="$PWD/sys-age" \
+          NIXFLEET_SECRETS_DIR="$PWD/run-age" \
+          NIXFLEET_AGE_KEY="$PWD/key.txt" \
+          ${ageScript}
+
+        test "$(stat -c '%a' "$PWD/run-age")" = "711"
+        test "$(stat -c '%a' "$PWD/run-age/api-token")" = "400"
+        test "$(cat "$PWD/run-age/api-token")" = "top-secret-token"
+        test -z "$(find "$PWD/run-age" -name '.*' -print)"
+
+        # Exercise ssh-host-key mode
+        ssh-keygen -t ed25519 -N "" -f ssh_host_ed25519_key -q
+        PUB_SSH=$(ssh-to-age < ssh_host_ed25519_key.pub)
+        printf 'ssh-derived-secret\n' | age -r "$PUB_SSH" -o sys-ssh/secrets/node-key.age
+        cat > sys-ssh/secrets.json <<EOF
+        {
+          "node-key": {
+            "path": "$PWD/run-ssh/node-key",
+            "mode": "0440",
+            "owner": "root",
+            "group": "root"
+          }
+        }
+        EOF
+
+        PATH="$PWD/bin:$PATH" \
+          NIXFLEET_SYSTEM_LINK="$PWD/sys-ssh" \
+          NIXFLEET_SECRETS_DIR="$PWD/run-ssh" \
+          NIXFLEET_SSH_HOST_KEY="$PWD/ssh_host_ed25519_key" \
+          ${sshScript}
+
+        test "$(stat -c '%a' "$PWD/run-ssh")" = "711"
+        test "$(stat -c '%a' "$PWD/run-ssh/node-key")" = "440"
+        test "$(cat "$PWD/run-ssh/node-key")" = "ssh-derived-secret"
+        test -z "$(find "$PWD/run-ssh" -name '.*' -print)"
+
+        touch "$out"
+      '';
 }

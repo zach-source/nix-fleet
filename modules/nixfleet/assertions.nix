@@ -5,7 +5,11 @@
 # option `assertions' ... is already declared" — and every host on those two
 # backends fails to evaluate at all. Only the bare-evalModules backend
 # (ubuntu/dgx, via mkNixFleetConfiguration) needs them supplied.
-{ lib, ... }:
+{
+  config,
+  lib,
+  ...
+}:
 
 let
   inherit (lib) mkOption types;
@@ -47,5 +51,19 @@ in
       Warnings do not fail the build but alert the user to potential issues.
     '';
     example = [ "This feature is deprecated" ];
+  };
+
+  config = lib.mkIf (config.nixfleet.host.base == "kairos") {
+    assertions = [
+      {
+        assertion =
+          config.nixfleet.apt.packages == [ ]
+          && config.nixfleet.apt.absent == [ ]
+          && config.nixfleet.apt.hold == [ ];
+        message =
+          "nixfleet.apt is not supported on kairos hosts: Kairos uses an immutable rootfs, "
+          + "so packages, absent, and hold must all be empty ([]).";
+      }
+    ];
   };
 }

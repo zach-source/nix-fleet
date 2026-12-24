@@ -7,21 +7,23 @@ const (
 	BaseNixOS    = "nixos"
 	BaseDarwin   = "darwin"
 	BaseDGX      = "dgx"
+	BaseKairos   = "kairos"
 	BaseSynology = "synology"
 	BaseNetwork  = "network"
 )
 
 // NormalizeBase maps a base onto the base whose deployment mechanics it shares.
 //
-// DGX OS is an Ubuntu derivative — same apt, same systemd, same filesystem
-// layout — so everything about *how* NixFleet deploys to it (flake attribute,
-// nix profile path, activation script, closure copy) is identical to Ubuntu.
-// Only its update policy differs, which SupportsOSUpdates answers separately.
+// DGX OS and Kairos (Ubuntu BYOI) are Ubuntu derivatives — same systemd, same
+// nix profile path, same activation script, same closure copy — so everything
+// about *how* NixFleet deploys Nix closures to them is identical to Ubuntu.
+// Their OS update and package-management policies differ, which
+// SupportsOSUpdates and IsAptManaged answer separately.
 //
-// Call this at deployment sites that switch on base so a DGX host takes the
-// Ubuntu path rather than falling through to "unknown base".
+// Call this at deployment sites that switch on base so a DGX or Kairos host
+// takes the Ubuntu path rather than falling through to "unknown base".
 func NormalizeBase(base string) string {
-	if base == BaseDGX {
+	if base == BaseDGX || base == BaseKairos {
 		return BaseUbuntu
 	}
 	return base
@@ -46,7 +48,7 @@ func NormalizeBase(base string) string {
 //
 // Ref: https://docs.nvidia.com/dgx/dgx-spark/os-and-component-update.html
 func SupportsOSUpdates(base string) bool {
-	return base == BaseUbuntu || base == BaseNixOS
+	return base == BaseUbuntu || base == BaseNixOS || base == BaseKairos
 }
 
 // IsAptManaged reports whether packages on this base are managed with apt.

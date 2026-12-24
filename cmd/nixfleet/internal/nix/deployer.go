@@ -11,6 +11,7 @@ import (
 
 	"github.com/nixfleet/nixfleet/internal/hostlock"
 	"github.com/nixfleet/nixfleet/internal/inventory"
+	"github.com/nixfleet/nixfleet/internal/reboot"
 	"github.com/nixfleet/nixfleet/internal/ssh"
 	"github.com/nixfleet/nixfleet/internal/state"
 )
@@ -365,15 +366,27 @@ func (d *Deployer) rollbackDarwin(ctx context.Context, client *ssh.Client, gener
 
 // CheckRebootNeeded checks if a host needs to be rebooted
 func (d *Deployer) CheckRebootNeeded(ctx context.Context, client *ssh.Client, base string) (bool, error) {
+	return d.checkRebootNeeded(ctx, client, base)
+}
+
+func (d *Deployer) checkRebootNeeded(ctx context.Context, client state.Execer, base string) (bool, error) {
+	if base == inventory.BaseKairos {
+		status, err := reboot.CheckKairosReboot(ctx, client)
+		if err != nil {
+			return false, err
+		}
+		return status.Required, nil
+	}
+
 	switch inventory.NormalizeBase(base) {
-	case "ubuntu":
+	case inventory.BaseUbuntu:
 		result, err := client.Exec(ctx, "test -f /var/run/reboot-required && echo yes || echo no")
 		if err != nil {
 			return false, err
 		}
 		return strings.TrimSpace(result.Stdout) == "yes", nil
 
-	case "nixos":
+	case inventory.BaseNixOS:
 		// Compare running kernel to booted kernel
 		result, err := client.Exec(ctx, `
 			running=$(readlink /run/current-system/kernel)
@@ -389,7 +402,7 @@ func (d *Deployer) CheckRebootNeeded(ctx context.Context, client *ssh.Client, ba
 		}
 		return strings.TrimSpace(result.Stdout) == "yes", nil
 
-	case "darwin":
+	case inventory.BaseDarwin:
 		// macOS rarely requires reboots for nix-darwin changes
 		// Check if a software update is pending that requires restart
 		result, err := client.Exec(ctx, `

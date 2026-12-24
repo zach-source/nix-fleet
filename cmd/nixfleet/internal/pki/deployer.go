@@ -264,18 +264,28 @@ mv -f "$tmp" "$dest"`, ssh.ShellQuote(destPath), ssh.ShellQuote(mode))
 	return nil
 }
 
-func (d *Deployer) updateSystemTrust(ctx context.Context, client *ssh.Client, base, caCertPath string) error {
+type trustExecer interface {
+	Exec(context.Context, string) (*ssh.ExecResult, error)
+}
+
+func (d *Deployer) updateSystemTrust(ctx context.Context, client trustExecer, base, caCertPath string) error {
 	var updateCmd string
-	switch base {
-	case "ubuntu":
-		updateCmd = fmt.Sprintf("sudo cp %s /usr/local/share/ca-certificates/nixfleet-ca.crt && sudo update-ca-certificates", caCertPath)
-	case "nixos", "darwin":
+	switch inventory.NormalizeBase(base) {
+	case inventory.BaseUbuntu:
+		updateCmd = fmt.Sprintf("sudo cp %s /usr/local/share/ca-certificates/nixfleet-ca.crt && sudo update-ca-certificates", ssh.ShellQuote(caCertPath))
+	case inventory.BaseNixOS, inventory.BaseDarwin:
 		// NixOS/darwin handle this via configuration, not runtime commands
 		return nil
 	default:
 		return fmt.Errorf("unsupported base: %s", base)
 	}
 
-	_, err := client.Exec(ctx, updateCmd)
-	return err
+	result, err := client.Exec(ctx, updateCmd)
+	if err != nil {
+		return err
+	}
+	if result.ExitCode != 0 {
+		return fmt.Errorf("updating system trust: remote exit status %d", result.ExitCode)
+	}
+	return nil
 }

@@ -11,7 +11,7 @@ import (
 type RemoteChecks struct{}
 
 func (RemoteChecks) Preflight(ctx context.Context, client *ssh.Client, host *inventory.Host) error {
-	result, err := preflight.NewChecker().RunAll(ctx, client, inventory.NormalizeBase(host.Base))
+	result, err := preflight.NewChecker().RunAll(ctx, client, host.Base)
 	if err != nil {
 		return err
 	}

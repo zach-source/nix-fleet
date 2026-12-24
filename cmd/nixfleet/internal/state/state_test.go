@@ -1,6 +1,11 @@
 package state
 
 import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -304,4 +309,121 @@ func TestPackageDiff(t *testing.T) {
 
 func containsString(s, substr string) bool {
 	return len(s) > 0 && len(substr) > 0 && (s == substr || len(s) > len(substr) && (s[:len(substr)] == substr || containsString(s[1:], substr)))
+}
+
+func TestKairosStateRoundTripAndOmitEmpty(t *testing.T) {
+	plain := NewHostState("web1", "ubuntu")
+	data, err := json.Marshal(plain)
+	if err != nil {
+		t.Fatalf("marshal plain HostState: %v", err)
+	}
+	if strings.Contains(string(data), `"kairos"`) {
+		t.Fatalf("expected nil Kairos to be omitted, got %s", data)
+	}
+
+	stagedAt := time.Date(2026, 12, 24, 1, 0, 0, 0, time.UTC)
+	ks := &HostState{
+		Hostname:     "kairos-1",
+		Base:         "kairos",
+		StateVersion: 1,
+		Kairos: &KairosState{
+			BootMode:       "active_boot",
+			Version:        "v4.9.3",
+			Flavor:         "ubuntu-24.04",
+			BootedImage:    "ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			BootedDigest:   "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+			PreviousImage:  "ghcr.io/stigenai/k0s-kairos/base:v4.9.2@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			PreviousDigest: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+			StagedImage:    "ghcr.io/stigenai/k0s-kairos/base:v4.9.4@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			StagedDigest:   "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+			StagedAt:       stagedAt,
+			StagedBootID:   "boot-uuid-1234",
+		},
+	}
+
+	encoded, err := json.Marshal(ks)
+	if err != nil {
+		t.Fatalf("marshal Kairos HostState: %v", err)
+	}
+	var decoded HostState
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatalf("unmarshal Kairos HostState: %v", err)
+	}
+	if decoded.Kairos == nil {
+		t.Fatal("expected decoded Kairos to be non-nil")
+	}
+	if decoded.Kairos.BootMode != "active_boot" ||
+		decoded.Kairos.Version != "v4.9.3" ||
+		decoded.Kairos.Flavor != "ubuntu-24.04" ||
+		decoded.Kairos.BootedImage != ks.Kairos.BootedImage ||
+		decoded.Kairos.BootedDigest != ks.Kairos.BootedDigest ||
+		decoded.Kairos.PreviousImage != ks.Kairos.PreviousImage ||
+		decoded.Kairos.PreviousDigest != ks.Kairos.PreviousDigest ||
+		decoded.Kairos.StagedImage != ks.Kairos.StagedImage ||
+		decoded.Kairos.StagedDigest != ks.Kairos.StagedDigest ||
+		!decoded.Kairos.StagedAt.Equal(stagedAt) ||
+		decoded.Kairos.StagedBootID != "boot-uuid-1234" {
+		t.Fatalf("round-trip mismatch: %+v", decoded.Kairos)
+	}
+
+	summary := decoded.GetHostSummary()
+	if !strings.Contains(summary, "Kairos: v4.9.3 (active_boot)") || !strings.Contains(summary, "Kairos Staged:") {
+		t.Fatalf("expected Kairos details in summary, got:\n%s", summary)
+	}
+}
+
+func TestWriteStatePreservesKairosAcrossApplyAndRollback(t *testing.T) {
+	f := &localStateExec{dir: t.TempDir()}
+	path := filepath.Join(f.dir, "state.json")
+	seed := `{
+  "hostname": "kairos-1",
+  "base": "kairos",
+  "state_version": 1,
+  "current_generation": 1,
+  "manifest_hash": "oldhash",
+  "store_path": "/nix/store/old-system",
+  "nix_custom_field": "preserve-me",
+  "kairos": {
+    "boot_mode": "active_boot",
+    "version": "v4.9.3",
+    "booted_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.3@sha256:1111111111111111111111111111111111111111111111111111111111111111",
+    "previous_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.2@sha256:0000000000000000000000000000000000000000000000000000000000000000",
+    "staged_image": "ghcr.io/stigenai/k0s-kairos/base:v4.9.4@sha256:2222222222222222222222222222222222222222222222222222222222222222",
+    "staged_boot_id": "boot-123"
+  }
+}`
+	if err := os.WriteFile(path, []byte(seed), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a dummy baseline json in local tmp dir so UpdateAfterApply reads {}
+	baselineFile := filepath.Join(f.dir, "nixfleet-managed-files.json")
+	if err := os.WriteFile(baselineFile, []byte(`{}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := NewManager()
+	ctx := context.Background()
+	if err := mgr.UpdateAfterApply(ctx, f, "kairos", f.dir, "newhash", 2, 2*time.Second); err != nil {
+		t.Fatalf("UpdateAfterApply: %v", err)
+	}
+
+	got, err := mgr.ReadState(ctx, f)
+	if err != nil {
+		t.Fatalf("ReadState: %v", err)
+	}
+	if got.Base != "kairos" || got.CurrentGeneration != 2 || got.ManifestHash != "newhash" {
+		t.Fatalf("unexpected top-level state after apply: %+v", got)
+	}
+	if got.Kairos == nil || got.Kairos.StagedBootID != "boot-123" || got.Kairos.PreviousImage == "" {
+		t.Fatalf("Kairos state lost across UpdateAfterApply: %+v", got.Kairos)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"nix_custom_field": "preserve-me"`) {
+		t.Fatalf("unknown field lost on WriteState:\n%s", raw)
+	}
 }

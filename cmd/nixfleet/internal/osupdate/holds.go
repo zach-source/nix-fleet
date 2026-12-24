@@ -4,12 +4,10 @@ import (
 	"context"
 	"fmt"
 	"strings"
-
-	"github.com/nixfleet/nixfleet/internal/ssh"
 )
 
 // HoldPackages marks packages as held (won't be upgraded)
-func (u *Updater) HoldPackages(ctx context.Context, client *ssh.Client, packages []string) error {
+func (u *Updater) HoldPackages(ctx context.Context, client Execer, packages []string) error {
 	if len(packages) == 0 {
 		return nil
 	}
@@ -29,7 +27,7 @@ func (u *Updater) HoldPackages(ctx context.Context, client *ssh.Client, packages
 }
 
 // UnholdPackages removes hold from packages
-func (u *Updater) UnholdPackages(ctx context.Context, client *ssh.Client, packages []string) error {
+func (u *Updater) UnholdPackages(ctx context.Context, client Execer, packages []string) error {
 	if len(packages) == 0 {
 		return nil
 	}
@@ -48,7 +46,7 @@ func (u *Updater) UnholdPackages(ctx context.Context, client *ssh.Client, packag
 }
 
 // ListHeldPackages returns a list of held packages
-func (u *Updater) ListHeldPackages(ctx context.Context, client *ssh.Client) ([]string, error) {
+func (u *Updater) ListHeldPackages(ctx context.Context, client Execer) ([]string, error) {
 	result, err := client.Exec(ctx, "apt-mark showhold")
 	if err != nil {
 		return nil, fmt.Errorf("failed to list held packages: %w", err)
@@ -67,7 +65,7 @@ func (u *Updater) ListHeldPackages(ctx context.Context, client *ssh.Client) ([]s
 }
 
 // PinPackageVersion pins a package to a specific version
-func (u *Updater) PinPackageVersion(ctx context.Context, client *ssh.Client, pkg, version string) error {
+func (u *Updater) PinPackageVersion(ctx context.Context, client Execer, pkg, version string) error {
 	pinConfig := fmt.Sprintf(`Package: %s
 Pin: version %s
 Pin-Priority: 1001
@@ -90,7 +88,7 @@ Pin-Priority: 1001
 }
 
 // UnpinPackage removes a package pin
-func (u *Updater) UnpinPackage(ctx context.Context, client *ssh.Client, pkg string) error {
+func (u *Updater) UnpinPackage(ctx context.Context, client Execer, pkg string) error {
 	pinFile := fmt.Sprintf("/etc/apt/preferences.d/nixfleet-%s", pkg)
 	cmd := fmt.Sprintf("rm -f %s", pinFile)
 

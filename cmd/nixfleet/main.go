@@ -662,6 +662,20 @@ Use --all to show extended status including update counts and drift.`,
 					if hostState.DriftDetected {
 						fmt.Printf("  Drift: %d file(s)\n", len(hostState.DriftFiles))
 					}
+					if hostState.Kairos != nil {
+						if hostState.Kairos.Version != "" || hostState.Kairos.BootMode != "" {
+							fmt.Printf("  Kairos: %s (%s)\n", hostState.Kairos.Version, hostState.Kairos.BootMode)
+						}
+						if hostState.Kairos.BootedImage != "" {
+							fmt.Printf("  Kairos Booted: %s\n", hostState.Kairos.BootedImage)
+						}
+						if hostState.Kairos.StagedImage != "" {
+							fmt.Printf("  Kairos Staged: %s\n", hostState.Kairos.StagedImage)
+						}
+						if hostState.Kairos.PreviousImage != "" {
+							fmt.Printf("  Kairos Previous: %s\n", hostState.Kairos.PreviousImage)
+						}
+					}
 					fmt.Println()
 				}
 			}
@@ -678,19 +692,21 @@ Use --all to show extended status including update counts and drift.`,
 func osUpdateCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "os-update",
-		Short: "Manage OS updates on Ubuntu hosts",
-		Long: `Manage OS updates on Ubuntu hosts with configurable policies and rollout strategies.
+		Short: "Manage OS updates on supported hosts (Ubuntu, Kairos)",
+		Long: `Manage OS updates on supported hosts (Ubuntu APT and Kairos immutable OCI images) with configurable policies and rollout strategies.
 
 Subcommands:
   check      - Check for pending updates
-  apply      - Apply updates
-  policy     - Configure update policy
-  hold       - Hold packages from upgrades
-  unhold     - Remove package holds`,
+  apply      - Apply updates (or stage digest-pinned Kairos OCI images)
+  rollback   - Roll back a Kairos host to its previous OCI digest
+  policy     - Configure update policy (Ubuntu APT hosts)
+  hold       - Hold packages from upgrades (Ubuntu APT hosts)
+  unhold     - Remove package holds (Ubuntu APT hosts)`,
 	}
 
 	cmd.AddCommand(osUpdateCheckCmd())
 	cmd.AddCommand(osUpdateApplyCmd())
+	cmd.AddCommand(osUpdateRollbackCmd())
 	cmd.AddCommand(osUpdatePolicyCmd())
 	cmd.AddCommand(osUpdateHoldCmd())
 	cmd.AddCommand(osUpdateUnholdCmd())
@@ -699,30 +715,56 @@ Subcommands:
 	return cmd
 }
 
-// filterUbuntuHosts returns the hosts the apt-based OS-update orchestrator can
-// drive.
-//
-// This is deliberately an exact "ubuntu" match and NOT inventory.IsAptManaged.
-// DGX hosts are apt-managed and fully deployed by NixFleet, but their updates
-// belong to NVIDIA's tooling — DGX Dashboard, plus fwupdmgr for firmware, which
-// NixFleet cannot drive at all. Because a DGX host's base is "dgx", this strict
-// check is what keeps every os-update subcommand off them without each one
-// having to remember. See inventory.SupportsOSUpdates.
-func filterUbuntuHosts(hosts []*inventory.Host) []*inventory.Host {
-	var ubuntuHosts []*inventory.Host
+// filterOSUpdateHosts returns hosts whose OS updates NixFleet may drive
+// (Ubuntu, Kairos, NixOS — see inventory.SupportsOSUpdates). DGX hosts remain
+// excluded so NixFleet never races NVIDIA's DGX Dashboard + fwupdmgr tooling.
+func filterOSUpdateHosts(hosts []*inventory.Host) []*inventory.Host {
+	var out []*inventory.Host
 	for _, h := range hosts {
-		if h.Base == inventory.BaseUbuntu {
-			ubuntuHosts = append(ubuntuHosts, h)
+		if h.SupportsOSUpdates() {
+			out = append(out, h)
 		}
 	}
-	return ubuntuHosts
+	return out
+}
+
+func persistKairosUpdateState(ctx context.Context, stateMgr *state.Manager, client state.Execer, host *inventory.Host, res *osupdate.UpdateResult) error {
+	hs, err := stateMgr.ReadState(ctx, client)
+	if err != nil {
+		return err
+	}
+	if hs.Hostname == "" {
+		hs.Hostname = host.Name
+	}
+	if hs.Base == "" {
+		hs.Base = host.Base
+	}
+	if hs.Kairos == nil {
+		hs.Kairos = &state.KairosState{}
+	}
+	if res.PreviousImage != "" {
+		hs.Kairos.PreviousImage = res.PreviousImage
+		hs.Kairos.BootedImage = res.PreviousImage
+		hs.Kairos.BootedDigest = res.PreviousDigest
+	}
+	if res.PreviousDigest != "" {
+		hs.Kairos.PreviousDigest = res.PreviousDigest
+		hs.Kairos.BootedDigest = res.PreviousDigest
+	}
+	hs.Kairos.StagedImage = res.StagedImage
+	hs.Kairos.StagedDigest = res.StagedDigest
+	hs.Kairos.StagedAt = res.EndTime
+	hs.Kairos.StagedBootID = res.BootID
+	hs.RebootRequired = res.RebootRequired
+	hs.LastOSUpdate = res.EndTime
+	return stateMgr.WriteState(ctx, client, hs)
 }
 
 func osUpdateCheckCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "check",
 		Short: "Check for pending updates",
-		Long:  `Check for available OS updates on Ubuntu hosts.`,
+		Long:  `Check for available OS updates on supported hosts.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
@@ -731,49 +773,78 @@ func osUpdateCheckCmd() *cobra.Command {
 				return err
 			}
 
-			ubuntuHosts := filterUbuntuHosts(hosts)
-			if len(ubuntuHosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
 			pool := ssh.NewPool(nil)
 			defer pool.Close()
 
-			updater := osupdate.NewUpdater()
+			fmt.Printf("Checking updates on %d host(s)...\n\n", len(targetHosts))
 
-			fmt.Printf("Checking updates on %d host(s)...\n\n", len(ubuntuHosts))
+			for _, host := range targetHosts {
+				if host.Base == inventory.BaseNixOS {
+					fmt.Printf("%s (nixos): managed via 'nixfleet nix update' / 'nixfleet apply'\n\n", host.Name)
+					continue
+				}
 
-			for _, host := range ubuntuHosts {
+				driver, err := osupdate.DriverForBase(host.Base)
+				if err != nil {
+					fmt.Printf("%s: unsupported base %s - %v\n\n", host.Name, host.Base, err)
+					continue
+				}
+
 				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 				if err != nil {
 					fmt.Printf("%s: connection failed - %v\n", host.Name, err)
 					continue
 				}
 
-				pending, err := updater.CheckPendingUpdates(ctx, client)
+				pending, err := driver.CheckPendingUpdates(ctx, client, osupdate.CheckOptions{
+					TargetImage: host.OSUpdate.KairosImage,
+					Registry:    host.OSUpdate.KairosRegistry,
+				})
 				if err != nil {
 					fmt.Printf("%s: check failed - %v\n", host.Name, err)
 					continue
 				}
 
-				reboot, _ := updater.IsRebootRequired(ctx, client)
+				rebootReq, _ := driver.IsRebootRequired(ctx, client)
 
-				fmt.Printf("%s:\n", host.Name)
-				fmt.Printf("  Security updates: %d\n", len(pending.SecurityUpdates))
-				fmt.Printf("  Regular updates:  %d\n", len(pending.RegularUpdates))
-				fmt.Printf("  Total pending:    %d\n", pending.TotalCount)
-				if reboot {
-					fmt.Printf("  Reboot required:  YES\n")
-				}
-
-				if verbose && pending.TotalCount > 0 {
-					fmt.Println("  Packages:")
-					for _, pkg := range pending.SecurityUpdates {
-						fmt.Printf("    [SECURITY] %s: %s -> %s\n", pkg.Name, pkg.CurrentVersion, pkg.NewVersion)
+				fmt.Printf("%s (%s):\n", host.Name, host.Base)
+				if kd, ok := driver.(*osupdate.KairosDriver); ok {
+					if st, serr := kd.GetState(ctx, client); serr == nil && st != nil {
+						fmt.Printf("  Boot mode:        %s\n", st.BootMode)
+						fmt.Printf("  Kairos version:   %s (%s)\n", st.Kairos.Version, st.Kairos.Flavor)
+						fmt.Printf("  Write protected:  %v (in_ram: %v)\n", st.WriteProtected, st.InRAM)
 					}
-					for _, pkg := range pending.RegularUpdates {
-						fmt.Printf("    %s: %s -> %s\n", pkg.Name, pkg.CurrentVersion, pkg.NewVersion)
+					fmt.Printf("  Total pending:    %d\n", pending.TotalCount)
+					if rebootReq {
+						fmt.Printf("  Reboot required:  YES\n")
+					}
+					if verbose && pending.TotalCount > 0 {
+						for _, pkg := range pending.RegularUpdates {
+							fmt.Printf("  Target image:     %s -> %s\n", pkg.CurrentVersion, pkg.NewVersion)
+						}
+					}
+				} else {
+					fmt.Printf("  Security updates: %d\n", len(pending.SecurityUpdates))
+					fmt.Printf("  Regular updates:  %d\n", len(pending.RegularUpdates))
+					fmt.Printf("  Total pending:    %d\n", pending.TotalCount)
+					if rebootReq {
+						fmt.Printf("  Reboot required:  YES\n")
+					}
+
+					if verbose && pending.TotalCount > 0 {
+						fmt.Println("  Packages:")
+						for _, pkg := range pending.SecurityUpdates {
+							fmt.Printf("    [SECURITY] %s: %s -> %s\n", pkg.Name, pkg.CurrentVersion, pkg.NewVersion)
+						}
+						for _, pkg := range pending.RegularUpdates {
+							fmt.Printf("    %s: %s -> %s\n", pkg.Name, pkg.CurrentVersion, pkg.NewVersion)
+						}
 					}
 				}
 				fmt.Println()
@@ -785,15 +856,15 @@ func osUpdateCheckCmd() *cobra.Command {
 }
 
 func osUpdateApplyCmd() *cobra.Command {
-	var securityOnly, allowReboot, distUpgrade bool
-	var strategy string
+	var securityOnly, allowReboot, distUpgrade, allowMutableTag bool
+	var strategy, imageFlag string
 	var canaryPercent int
 	var rebootDelay time.Duration
 
 	cmd := &cobra.Command{
 		Use:   "apply",
 		Short: "Apply OS updates",
-		Long: `Apply OS updates to Ubuntu hosts.
+		Long: `Apply OS updates to supported hosts (Ubuntu APT updates or stage-only Kairos OCI upgrades).
 
 Strategies:
   serial   - Update hosts one at a time (default)
@@ -807,46 +878,56 @@ Strategies:
 				return err
 			}
 
-			ubuntuHosts := filterUbuntuHosts(hosts)
-			if len(ubuntuHosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
 			if dryRun {
-				fmt.Printf("Would apply updates to %d host(s):\n", len(ubuntuHosts))
-				for _, h := range ubuntuHosts {
-					fmt.Printf("  - %s (%s)\n", h.Name, h.Addr)
+				fmt.Printf("Would apply updates to %d host(s):\n", len(targetHosts))
+				for _, h := range targetHosts {
+					switch h.Base {
+					case inventory.BaseNixOS:
+						fmt.Printf("  - %s (%s) [nixos]: skipped (managed via 'nixfleet nix update' / 'nixfleet apply')\n", h.Name, h.Addr)
+					case inventory.BaseKairos:
+						target := imageFlag
+						if target == "" {
+							target = h.OSUpdate.KairosImage
+						}
+						fmt.Printf("  - %s (%s) [kairos]: would stage oci:%s (stage-only)\n", h.Name, h.Addr, strings.TrimPrefix(target, "oci:"))
+					default:
+						fmt.Printf("  - %s (%s) [%s]\n", h.Name, h.Addr, h.Base)
+					}
 				}
 				return nil
 			}
 
 			pool := ssh.NewPool(nil)
 			defer pool.Close()
-
-			updater := osupdate.NewUpdater()
+			stateMgr := state.NewManager()
 
 			// Handle different strategies
 			var hostsToUpdate [][]*inventory.Host
 			switch strategy {
 			case "parallel":
-				hostsToUpdate = [][]*inventory.Host{ubuntuHosts}
+				hostsToUpdate = [][]*inventory.Host{targetHosts}
 			case "canary":
-				canaryCount := (len(ubuntuHosts) * canaryPercent) / 100
+				canaryCount := (len(targetHosts) * canaryPercent) / 100
 				if canaryCount < 1 {
 					canaryCount = 1
 				}
-				if canaryCount >= len(ubuntuHosts) {
-					hostsToUpdate = [][]*inventory.Host{ubuntuHosts}
+				if canaryCount >= len(targetHosts) {
+					hostsToUpdate = [][]*inventory.Host{targetHosts}
 				} else {
 					hostsToUpdate = [][]*inventory.Host{
-						ubuntuHosts[:canaryCount],
-						ubuntuHosts[canaryCount:],
+						targetHosts[:canaryCount],
+						targetHosts[canaryCount:],
 					}
-					fmt.Printf("Canary rollout: %d canary host(s), then %d remaining\n\n", canaryCount, len(ubuntuHosts)-canaryCount)
+					fmt.Printf("Canary rollout: %d canary host(s), then %d remaining\n\n", canaryCount, len(targetHosts)-canaryCount)
 				}
 			default: // serial
-				for _, h := range ubuntuHosts {
+				for _, h := range targetHosts {
 					hostsToUpdate = append(hostsToUpdate, []*inventory.Host{h})
 				}
 			}
@@ -860,7 +941,19 @@ Strategies:
 				}
 
 				for _, host := range batch {
-					fmt.Printf("Updating %s...\n", host.Name)
+					fmt.Printf("Updating %s (%s)...\n", host.Name, host.Base)
+
+					if host.Base == inventory.BaseNixOS {
+						fmt.Printf("  Skipped (NixOS hosts update via 'nixfleet nix update' and 'nixfleet apply')\n\n")
+						continue
+					}
+
+					driver, err := osupdate.DriverForBase(host.Base)
+					if err != nil {
+						fmt.Printf("  Unsupported base: %v\n", err)
+						totalFailed++
+						continue
+					}
 
 					client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 					if err != nil {
@@ -869,15 +962,20 @@ Strategies:
 						continue
 					}
 
-					var result *osupdate.UpdateResult
-					if securityOnly {
-						result, err = updater.ApplySecurityUpdates(ctx, client)
-					} else if distUpgrade {
-						result, err = updater.ApplyDistUpgrade(ctx, client)
-					} else {
-						result, err = updater.ApplyAllUpdates(ctx, client)
+					opts := osupdate.ApplyOptions{
+						SecurityOnly: securityOnly,
+						DistUpgrade:  distUpgrade,
+					}
+					if host.Base == inventory.BaseKairos {
+						target := imageFlag
+						if target == "" {
+							target = host.OSUpdate.KairosImage
+						}
+						opts.TargetImage = target
+						opts.AllowMutableTag = allowMutableTag || host.OSUpdate.AllowMutableTag
 					}
 
+					result, err := driver.ApplyUpdates(ctx, client, opts)
 					if err != nil {
 						fmt.Printf("  Update failed: %v\n", err)
 						totalFailed++
@@ -890,13 +988,20 @@ Strategies:
 						continue
 					}
 
-					fmt.Printf("  Updated %d package(s)\n", len(result.PackagesUpdated))
-					if verbose && len(result.PackagesUpdated) > 0 {
-						for _, pkg := range result.PackagesUpdated {
-							if pkg.OldVersion != "" {
-								fmt.Printf("    %s: %s -> %s\n", pkg.Name, pkg.OldVersion, pkg.NewVersion)
-							} else {
-								fmt.Printf("    %s\n", pkg.Name)
+					if host.Base == inventory.BaseKairos {
+						if serr := persistKairosUpdateState(ctx, stateMgr, client, host, result); serr != nil {
+							fmt.Printf("  Warning: failed to persist Kairos state: %v\n", serr)
+						}
+						fmt.Printf("  Staged Kairos image: %s\n", result.StagedImage)
+					} else {
+						fmt.Printf("  Updated %d package(s)\n", len(result.PackagesUpdated))
+						if verbose && len(result.PackagesUpdated) > 0 {
+							for _, pkg := range result.PackagesUpdated {
+								if pkg.OldVersion != "" {
+									fmt.Printf("    %s: %s -> %s\n", pkg.Name, pkg.OldVersion, pkg.NewVersion)
+								} else {
+									fmt.Printf("    %s\n", pkg.Name)
+								}
 							}
 						}
 					}
@@ -906,12 +1011,12 @@ Strategies:
 						if allowReboot {
 							if rebootDelay > 0 {
 								fmt.Printf("  Scheduling reboot in %v...\n", rebootDelay)
-								if err := updater.ScheduleReboot(ctx, client, rebootDelay); err != nil {
+								if err := driver.ScheduleReboot(ctx, client, rebootDelay); err != nil {
 									fmt.Printf("  Failed to schedule reboot: %v\n", err)
 								}
 							} else {
 								fmt.Printf("  Rebooting immediately...\n")
-								if err := updater.ScheduleReboot(ctx, client, 1*time.Minute); err != nil {
+								if err := driver.ScheduleReboot(ctx, client, 1*time.Minute); err != nil {
 									fmt.Printf("  Failed to schedule reboot: %v\n", err)
 								}
 							}
@@ -920,8 +1025,8 @@ Strategies:
 
 					totalUpdated++
 
-					// Cleanup old packages
-					if err := updater.Cleanup(ctx, client); err != nil {
+					// Cleanup old packages (safe no-op on Kairos)
+					if err := driver.Cleanup(ctx, client); err != nil {
 						if verbose {
 							fmt.Printf("  Cleanup warning: %v\n", err)
 						}
@@ -937,6 +1042,9 @@ Strategies:
 			}
 
 			fmt.Printf("\nSummary: %d updated, %d failed\n", totalUpdated, totalFailed)
+			if totalFailed > 0 {
+				return fmt.Errorf("%d host(s) failed OS update apply", totalFailed)
+			}
 			return nil
 		},
 	}
@@ -947,6 +1055,196 @@ Strategies:
 	cmd.Flags().DurationVar(&rebootDelay, "reboot-delay", 5*time.Minute, "Delay before reboot")
 	cmd.Flags().StringVar(&strategy, "strategy", "serial", "Rollout strategy (serial, parallel, canary)")
 	cmd.Flags().IntVar(&canaryPercent, "canary-percent", 10, "Percentage of hosts in canary batch")
+	cmd.Flags().StringVar(&imageFlag, "image", "", "Target Kairos OCI image reference (overrides host os_updates.kairos_image)")
+	cmd.Flags().BoolVar(&allowMutableTag, "allow-mutable-tag", false, "Allow Kairos image tags without @sha256: digest pinning")
+
+	return cmd
+}
+
+func resolveKairosRollbackTarget(ks *state.KairosState, allowMutable bool) (string, error) {
+	if ks == nil || (strings.TrimSpace(ks.PreviousImage) == "" && strings.TrimSpace(ks.PreviousDigest) == "") {
+		return "", fmt.Errorf("no previous Kairos image digest recorded (pass --to <image@sha256:...>)")
+	}
+
+	prevImg := strings.TrimSpace(ks.PreviousImage)
+	prevDigest := strings.TrimSpace(ks.PreviousDigest)
+	if prevImg == "" {
+		return "", fmt.Errorf("previous Kairos digest %s has no recorded image repository (pass --to <image@sha256:...>)", prevDigest)
+	}
+
+	if _, _, err := osupdate.ValidateKairosImageRef(prevImg, false); err == nil {
+		return prevImg, nil
+	}
+
+	if prevDigest != "" {
+		normDigest := strings.ToLower(prevDigest)
+		if !strings.HasPrefix(normDigest, "sha256:") {
+			normDigest = "sha256:" + normDigest
+		}
+		repo := strings.TrimSpace(strings.TrimPrefix(prevImg, "oci:"))
+		lastSlash := strings.LastIndex(repo, "/")
+		if colon := strings.LastIndex(repo, ":"); colon > lastSlash {
+			repo = repo[:colon]
+		}
+		if repo != "" {
+			candidate := repo + "@" + normDigest
+			if _, _, err := osupdate.ValidateKairosImageRef(candidate, false); err == nil {
+				return candidate, nil
+			}
+		}
+	}
+
+	if allowMutable {
+		if _, _, err := osupdate.ValidateKairosImageRef(prevImg, true); err == nil {
+			return prevImg, nil
+		}
+	}
+
+	return "", fmt.Errorf("recorded previous Kairos image %q has no valid @sha256: digest (pass --to <image@sha256:...> or --allow-mutable-tag)", prevImg)
+}
+
+func osUpdateRollbackCmd() *cobra.Command {
+	var (
+		toRef           string
+		allowMutableTag bool
+		allowReboot     bool
+		rebootDelay     time.Duration
+		assumeYes       bool
+	)
+
+	cmd := &cobra.Command{
+		Use:   "rollback",
+		Short: "Roll back a Kairos host to its previous OCI digest",
+		Long: `Perform a permanent Kairos A/B rollback by staging the previous OCI image
+digest (kairos-agent upgrade --source oci:<previous-digest>) without passing
+any reboot flag. Use --reboot to schedule a coordinated reboot afterward.`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			ctx := cmd.Context()
+
+			_, hosts, err := loadInventoryAndHosts(ctx)
+			if err != nil {
+				return err
+			}
+
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
+				return nil
+			}
+
+			if dryRun {
+				fmt.Printf("Would roll back OS updates on matching Kairos host(s) (stage-only):\n")
+				for _, h := range targetHosts {
+					if h.Base != inventory.BaseKairos {
+						fmt.Printf("  - %s (%s) [%s]: skipped (os-update rollback applies to kairos hosts only)\n", h.Name, h.Addr, h.Base)
+						continue
+					}
+					dest := toRef
+					if dest == "" {
+						dest = "recorded previous Kairos digest"
+					}
+					fmt.Printf("  - %s (%s) [kairos]: would roll back to %s (stage-only)\n", h.Name, h.Addr, dest)
+				}
+				return nil
+			}
+
+			pool := ssh.NewPool(nil)
+			defer pool.Close()
+			stateMgr := state.NewManager()
+			kd := &osupdate.KairosDriver{}
+
+			rolledBack, skipped, failed := 0, 0, 0
+			for _, host := range targetHosts {
+				if host.Base != inventory.BaseKairos {
+					fmt.Printf("%s (%s): skipped (os-update rollback applies to kairos hosts only)\n", host.Name, host.Base)
+					skipped++
+					continue
+				}
+
+				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
+				if err != nil {
+					fmt.Printf("%s: connection failed - %v\n", host.Name, err)
+					failed++
+					continue
+				}
+
+				target := toRef
+				allowMutable := allowMutableTag || host.OSUpdate.AllowMutableTag
+				if target == "" {
+					hs, rerr := stateMgr.ReadState(ctx, client)
+					if rerr != nil {
+						fmt.Printf("%s: rollback failed - reading host state: %v\n", host.Name, rerr)
+						failed++
+						continue
+					}
+					var ks *state.KairosState
+					if hs != nil {
+						ks = hs.Kairos
+					}
+					var terr error
+					target, terr = resolveKairosRollbackTarget(ks, allowMutable)
+					if terr != nil {
+						fmt.Printf("%s: rollback failed - %v\n", host.Name, terr)
+						failed++
+						continue
+					}
+				}
+
+				if !assumeYes {
+					fmt.Printf("Roll back %s to %s (stage-only)? [y/N]: ", host.Name, target)
+					var resp string
+					_, _ = fmt.Scanln(&resp)
+					if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(resp)), "y") {
+						fmt.Printf("  skipped by operator\n")
+						skipped++
+						continue
+					}
+				}
+
+				res, err := kd.Rollback(ctx, client, target, allowMutable)
+				if err != nil {
+					fmt.Printf("%s: rollback failed - %v\n", host.Name, err)
+					failed++
+					continue
+				}
+				if !res.Success {
+					fmt.Printf("%s: rollback failed - %s\n", host.Name, res.Stderr)
+					failed++
+					continue
+				}
+
+				if serr := persistKairosUpdateState(ctx, stateMgr, client, host, res); serr != nil {
+					fmt.Printf("%s: warning: failed to persist Kairos state: %v\n", host.Name, serr)
+				}
+
+				fmt.Printf("%s: staged rollback to %s (reboot required)\n", host.Name, res.StagedImage)
+				if allowReboot && res.RebootRequired {
+					delay := rebootDelay
+					if delay <= 0 {
+						delay = 1 * time.Minute
+					}
+					if err := kd.ScheduleReboot(ctx, client, delay); err != nil {
+						fmt.Printf("%s: failed to schedule reboot: %v\n", host.Name, err)
+					} else {
+						fmt.Printf("%s: scheduled reboot in %v\n", host.Name, delay)
+					}
+				}
+				rolledBack++
+			}
+
+			fmt.Printf("\nSummary: %d rolled back, %d skipped, %d failed\n", rolledBack, skipped, failed)
+			if failed > 0 {
+				return fmt.Errorf("%d host(s) failed OS update rollback", failed)
+			}
+			return nil
+		},
+	}
+
+	cmd.Flags().StringVar(&toRef, "to", "", "Previous Kairos OCI image reference to roll back to (defaults to HostState.Kairos.PreviousImage)")
+	cmd.Flags().BoolVar(&allowMutableTag, "allow-mutable-tag", false, "Allow rolling back to a mutable tag without @sha256: digest pinning")
+	cmd.Flags().BoolVar(&allowReboot, "reboot", false, "Schedule a reboot after staging rollback")
+	cmd.Flags().DurationVar(&rebootDelay, "reboot-delay", 5*time.Minute, "Delay before reboot")
+	cmd.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Do not prompt for per-host confirmation")
 
 	return cmd
 }
@@ -973,9 +1271,9 @@ Policies:
 				return err
 			}
 
-			ubuntuHosts := filterUbuntuHosts(hosts)
-			if len(ubuntuHosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
@@ -991,25 +1289,34 @@ Policies:
 			config.AllowReboot = allowReboot
 
 			if dryRun {
-				fmt.Printf("Would configure %s policy on %d host(s)\n", policy, len(ubuntuHosts))
+				fmt.Printf("Would configure %s policy on %d host(s)\n", policy, len(targetHosts))
 				return nil
 			}
 
 			pool := ssh.NewPool(nil)
 			defer pool.Close()
 
-			updater := osupdate.NewUpdater()
+			fmt.Printf("Configuring %s policy on %d host(s)...\n\n", policy, len(targetHosts))
 
-			fmt.Printf("Configuring %s policy on %d host(s)...\n\n", policy, len(ubuntuHosts))
+			for _, host := range targetHosts {
+				if !host.IsAptManaged() {
+					fmt.Printf("%s (%s): skipped (unattended-upgrades policy applies to apt-managed hosts only)\n", host.Name, host.Base)
+					continue
+				}
 
-			for _, host := range ubuntuHosts {
+				driver, err := osupdate.DriverForBase(host.Base)
+				if err != nil {
+					fmt.Printf("%s: failed - %v\n", host.Name, err)
+					continue
+				}
+
 				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 				if err != nil {
 					fmt.Printf("%s: connection failed - %v\n", host.Name, err)
 					continue
 				}
 
-				if err := updater.ConfigurePolicy(ctx, client, config); err != nil {
+				if err := driver.ConfigurePolicy(ctx, client, config); err != nil {
 					fmt.Printf("%s: failed - %v\n", host.Name, err)
 					continue
 				}
@@ -1042,9 +1349,9 @@ func osUpdateHoldCmd() *cobra.Command {
 				return err
 			}
 
-			ubuntuHosts := filterUbuntuHosts(hosts)
-			if len(ubuntuHosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
@@ -1053,9 +1360,14 @@ func osUpdateHoldCmd() *cobra.Command {
 
 			updater := osupdate.NewUpdater()
 
-			fmt.Printf("Holding packages on %d host(s): %v\n\n", len(ubuntuHosts), args)
+			fmt.Printf("Holding packages on %d host(s): %v\n\n", len(targetHosts), args)
 
-			for _, host := range ubuntuHosts {
+			for _, host := range targetHosts {
+				if !host.IsAptManaged() {
+					fmt.Printf("%s (%s): skipped (package holds require apt-managed host)\n", host.Name, host.Base)
+					continue
+				}
+
 				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 				if err != nil {
 					fmt.Printf("%s: connection failed - %v\n", host.Name, err)
@@ -1089,9 +1401,9 @@ func osUpdateUnholdCmd() *cobra.Command {
 				return err
 			}
 
-			ubuntuHosts := filterUbuntuHosts(hosts)
-			if len(ubuntuHosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+			targetHosts := filterOSUpdateHosts(hosts)
+			if len(targetHosts) == 0 {
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
@@ -1100,9 +1412,14 @@ func osUpdateUnholdCmd() *cobra.Command {
 
 			updater := osupdate.NewUpdater()
 
-			fmt.Printf("Removing hold from packages on %d host(s): %v\n\n", len(ubuntuHosts), args)
+			fmt.Printf("Removing hold from packages on %d host(s): %v\n\n", len(targetHosts), args)
 
-			for _, host := range ubuntuHosts {
+			for _, host := range targetHosts {
+				if !host.IsAptManaged() {
+					fmt.Printf("%s (%s): skipped (package holds require apt-managed host)\n", host.Name, host.Base)
+					continue
+				}
+
 				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 				if err != nil {
 					fmt.Printf("%s: connection failed - %v\n", host.Name, err)
@@ -1162,7 +1479,7 @@ Always serial — one host at a time — to protect shared services.`,
 			if err != nil {
 				return err
 			}
-			hosts = filterUbuntuHosts(hosts)
+			hosts = filterOSUpdateHosts(hosts)
 			if only != "" {
 				var sel []*inventory.Host
 				for _, h := range hosts {
@@ -1171,12 +1488,12 @@ Always serial — one host at a time — to protect shared services.`,
 					}
 				}
 				if len(sel) == 0 {
-					return fmt.Errorf("host %q not found among Ubuntu hosts", only)
+					return fmt.Errorf("host %q not found among OS-update hosts", only)
 				}
 				hosts = sel
 			}
 			if len(hosts) == 0 {
-				fmt.Println("No Ubuntu hosts found")
+				fmt.Println("No OS-update-capable hosts found")
 				return nil
 			}
 
@@ -1198,9 +1515,30 @@ Always serial — one host at a time — to protect shared services.`,
 
 			for _, host := range hosts {
 				fmt.Printf("=== %s (%s) ===\n", host.Name, host.Addr)
+				if host.Base == inventory.BaseNixOS {
+					fmt.Printf("  SKIP: NixOS hosts upgrade via flake.nix + 'nixfleet apply'\n\n")
+					continue
+				}
+
 				client, err := pool.GetWithUser(ctx, host.Addr, host.SSHPort, host.SSHUser)
 				if err != nil {
 					fmt.Printf("  connection failed: %v\n\n", err)
+					continue
+				}
+
+				if host.Base == inventory.BaseKairos {
+					info, err := (&osupdate.KairosDriver{}).CheckReleaseInfo(ctx, client)
+					if err != nil {
+						fmt.Printf("  check failed: %v\n\n", err)
+						continue
+					}
+					fmt.Printf("  current: %s (%s)  free /: %d MiB  target: %q\n",
+						info.CurrentVersion, info.Codename, info.FreeRootMB, host.OSUpdate.KairosImage)
+					if checkOnly || dryRun {
+						fmt.Println()
+						continue
+					}
+					fmt.Printf("  SKIP: Kairos hosts upgrade via 'nixfleet os-update apply --image <oci-ref@sha256:...>'\n\n")
 					continue
 				}
 

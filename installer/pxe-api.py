@@ -3,11 +3,12 @@
 NixFleet Pixiecore API Backend
 
 Serves boot configurations to pixiecore based on MAC address.
-Supports four modes per target:
+Supports five modes per target:
   - install:          Ubuntu autoinstall with NixFleet preinstalled
   - recovery:         Ubuntu live boot with ZFS/LUKS recovery tools
   - dgx-spark:        DGX OS autoinstall from an ISO (needs 'iso_url')
   - dgx-spark-fastos: DGX Spark FastOS recovery image (needs 'fastos_url')
+  - kairos-install:   Kairos netboot install from squashfs + cloud-config
 
 CAVEAT on the DGX Spark modes: the cmdlines and boot-file layout below follow
 NVIDIA's PXE guide and are believed correct, but the transport is NOT verified.
@@ -36,7 +37,9 @@ Usage:
 
 import json
 import os
+import re
 import sys
+import urllib.parse
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 
@@ -53,12 +56,30 @@ def load_targets():
     """Load PXE targets from JSON config file."""
     try:
         with open(TARGETS_FILE) as f:
-            return json.load(f)
+            data = json.load(f)
     except FileNotFoundError:
         return {}
     except json.JSONDecodeError as e:
         print(f"[pxe-api] ERROR: Invalid JSON in {TARGETS_FILE}: {e}", file=sys.stderr)
         return {}
+    if not isinstance(data, dict):
+        print(
+            f"[pxe-api] ERROR: Targets file {TARGETS_FILE} must contain a JSON object, got {type(data).__name__}",
+            file=sys.stderr,
+        )
+        raise ValueError(
+            f"targets file must contain a JSON object, got {type(data).__name__}"
+        )
+    return data
+
+
+MAC_RE = re.compile(r"^[0-9a-f]{2}(:[0-9a-f]{2}){5}\Z")
+SAFE_IDENT_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
+
+
+def has_control_chars(value):
+    """Return True if value contains any ASCII control character."""
+    return any(ord(c) < 0x20 or ord(c) == 0x7F for c in value)
 
 
 def normalize_mac(mac):
@@ -66,6 +87,63 @@ def normalize_mac(mac):
     mac = mac.lower().replace("-", ":").strip("/")
     # Handle pixiecore's format: it sends MACs without leading slashes
     return mac
+
+
+def validate_mac(mac):
+    """Validate and normalize a MAC address."""
+    if not isinstance(mac, str):
+        raise ValueError(f"invalid MAC address: {mac!r}")
+    norm = normalize_mac(mac)
+    if not MAC_RE.match(norm):
+        raise ValueError(f"invalid MAC address: {mac!r}")
+    return norm
+
+
+def validate_safe_ident(value, field):
+    """Validate a single path-safe identifier (e.g. profile or host)."""
+    if (
+        not isinstance(value, str)
+        or not value
+        or value in (".", "..")
+        or not SAFE_IDENT_RE.match(value)
+    ):
+        raise ValueError(f"invalid {field}: {value!r}")
+    return value
+
+
+def validate_boot_file_url(url, field):
+    """Validate that a boot file URL is file:// and confined strictly under BOOT_DIR."""
+    if not isinstance(url, str) or not url.startswith("file://"):
+        raise ValueError(f"{field} must be a file:// URL: {url!r}")
+    if any(c.isspace() for c in url) or has_control_chars(url):
+        raise ValueError(
+            f"{field} must not contain whitespace or control characters: {url!r}"
+        )
+    raw_path = url[len("file://") :]
+    if not raw_path or not raw_path.startswith("/"):
+        raise ValueError(f"{field} must be an absolute file:// path: {url!r}")
+    if ".." in Path(raw_path).parts:
+        raise ValueError(f"{field} must not contain '..': {url!r}")
+    boot_root = os.path.realpath(BOOT_DIR)
+    resolved = os.path.realpath(raw_path)
+    if os.path.commonpath([boot_root, resolved]) != boot_root or resolved == boot_root:
+        raise ValueError(f"{field} must reside under BOOT_DIR ({BOOT_DIR}): {url!r}")
+    return f"file://{os.path.normpath(raw_path)}"
+
+
+def validate_http_url(url, field):
+    """Validate an http:// or https:// URL with no whitespace or control characters."""
+    if not isinstance(url, str) or not url:
+        raise ValueError(f"{field} must be a non-empty URL")
+    if any(c.isspace() for c in url) or has_control_chars(url):
+        raise ValueError(
+            f"{field} must not contain whitespace or control characters: {url!r}"
+        )
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise ValueError(f"{field} must start with http:// or https://: {url!r}")
+    if not urllib.parse.urlsplit(url).netloc:
+        raise ValueError(f"{field} must include a host: {url!r}")
+    return url
 
 
 def bootif(mac):
@@ -207,6 +285,141 @@ def build_dgx_spark_fastos_config(target):
     }
 
 
+def build_kairos_install_config(target, mac):
+    """Build boot config for kairos-install mode.
+
+    Supports both NixFleet defaults (derived from BOOT_DIR, INSTALLER_URL,
+    optional 'profile', optional 'host', and MAC) and explicit overrides
+    ('kernel', 'initrd', 'squashfs_url', 'config_url', 'cmdline', 'console',
+    'extra_cmdline') as used in k0s-kairos/nixfleet/pxe/pxe-target-example.json.
+    """
+    norm_mac = validate_mac(mac)
+
+    profile = target.get("profile")
+    if profile is not None and profile != "":
+        validate_safe_ident(profile, "profile")
+        prefix = f"kairos-{profile}"
+    else:
+        prefix = "kairos"
+
+    host = target.get("host")
+    if host is not None and host != "":
+        validate_safe_ident(host, "host")
+    else:
+        host = None
+
+    if "kernel" in target:
+        kernel = validate_boot_file_url(target["kernel"], "kernel")
+    else:
+        kernel = validate_boot_file_url(
+            f"file://{BOOT_DIR}/kairos/{prefix}-kernel", "kernel"
+        )
+
+    if "initrd" in target:
+        raw_initrd = target["initrd"]
+        if isinstance(raw_initrd, str):
+            initrd_items = [raw_initrd]
+        elif isinstance(raw_initrd, list) and raw_initrd:
+            initrd_items = raw_initrd
+        else:
+            raise ValueError("initrd must be a non-empty string or list of file:// URLs")
+        initrd = [validate_boot_file_url(item, "initrd") for item in initrd_items]
+    else:
+        initrd = [
+            validate_boot_file_url(
+                f"file://{BOOT_DIR}/kairos/{prefix}-initrd", "initrd"
+            )
+        ]
+
+    base_url = INSTALLER_URL.rstrip("/")
+    if "squashfs_url" in target:
+        squashfs_url = validate_http_url(target["squashfs_url"], "squashfs_url")
+    else:
+        squashfs_url = validate_http_url(
+            f"{base_url}/boot/kairos/{prefix}.squashfs", "squashfs_url"
+        )
+
+    if "config_url" in target:
+        config_url = validate_http_url(target["config_url"], "config_url")
+    elif host:
+        config_url = validate_http_url(
+            f"{base_url}/hosts/{host}/cloud-config.yaml", "config_url"
+        )
+    else:
+        config_url = validate_http_url(
+            f"{base_url}/kairos-config/{norm_mac}", "config_url"
+        )
+
+    if "cmdline" in target:
+        raw_cmdline = target["cmdline"]
+        if (
+            not isinstance(raw_cmdline, str)
+            or not raw_cmdline.strip()
+            or has_control_chars(raw_cmdline)
+        ):
+            raise ValueError(
+                "cmdline must be a non-empty single-line string without control characters"
+            )
+        parts = [raw_cmdline.strip()]
+    else:
+        parts = [
+            "netboot",
+            "nodepair.enable=false",
+            "ip=dhcp",
+            bootif(norm_mac),
+            f"rd.live.squashimg={squashfs_url}",
+            f"kairos.config_url={config_url}",
+        ]
+
+    console = target.get("console")
+    if console is not None and console != "":
+        if isinstance(console, str):
+            if has_control_chars(console):
+                raise ValueError("console must not contain control characters")
+            console_tokens = console.split()
+        elif isinstance(console, list):
+            console_tokens = []
+            for item in console:
+                if (
+                    not isinstance(item, str)
+                    or not item
+                    or any(c.isspace() for c in item)
+                    or has_control_chars(item)
+                ):
+                    raise ValueError(f"invalid console entry: {item!r}")
+                console_tokens.append(item)
+        else:
+            raise ValueError("console must be a string or list of strings")
+        for token in console_tokens:
+            parts.append(token if token.startswith("console=") else f"console={token}")
+
+    extra_cmdline = target.get("extra_cmdline")
+    if extra_cmdline is not None and extra_cmdline != "":
+        if isinstance(extra_cmdline, str):
+            if has_control_chars(extra_cmdline):
+                raise ValueError("extra_cmdline must not contain control characters")
+            if extra_cmdline.strip():
+                parts.append(extra_cmdline.strip())
+        elif isinstance(extra_cmdline, list):
+            for item in extra_cmdline:
+                if (
+                    not isinstance(item, str)
+                    or not item
+                    or any(c.isspace() for c in item)
+                    or has_control_chars(item)
+                ):
+                    raise ValueError(f"invalid extra_cmdline entry: {item!r}")
+                parts.append(item)
+        else:
+            raise ValueError("extra_cmdline must be a string or list of strings")
+
+    return {
+        "kernel": kernel,
+        "initrd": initrd,
+        "cmdline": " ".join(parts),
+    }
+
+
 class PXEAPIHandler(BaseHTTPRequestHandler):
     """Handle pixiecore API requests."""
 
@@ -226,7 +439,19 @@ class PXEAPIHandler(BaseHTTPRequestHandler):
             return
 
         mac = normalize_mac(self.path[len("/v1/boot/") :])
-        targets = load_targets()
+        try:
+            targets = load_targets()
+        except ValueError as e:
+            self.send_response(500)
+            self.end_headers()
+            self.log_message(f"ERROR {mac}: {e}")
+            return
+
+        if not isinstance(targets, dict):
+            self.send_response(500)
+            self.end_headers()
+            self.log_message(f"ERROR {mac}: targets file must contain a JSON object")
+            return
 
         if mac not in targets:
             # No config for this MAC — pixiecore will ignore it
@@ -236,6 +461,12 @@ class PXEAPIHandler(BaseHTTPRequestHandler):
             return
 
         target = targets[mac]
+        if not isinstance(target, dict):
+            self.send_response(400)
+            self.end_headers()
+            self.log_message(f"ERROR {mac}: target config must be a JSON object")
+            return
+
         mode = target.get("mode", "install")
 
         try:
@@ -253,6 +484,11 @@ class PXEAPIHandler(BaseHTTPRequestHandler):
                 config = build_dgx_spark_fastos_config(target)
                 self.log_message(
                     f"DGX-SPARK-FASTOS {mac} -> {target.get('fastos_url')}"
+                )
+            elif mode == "kairos-install":
+                config = build_kairos_install_config(target, mac)
+                self.log_message(
+                    f"KAIROS-INSTALL {mac} -> host={target.get('host', '-')} profile={target.get('profile', 'default')}"
                 )
             else:
                 self.send_response(400)
