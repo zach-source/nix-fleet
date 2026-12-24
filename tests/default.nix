@@ -816,8 +816,10 @@ in
         hasSubstring controller "test ! -e /var/lib/k0s/containerd && zfs create -o mountpoint=/var/lib/k0s/containerd";
       "a controller gets the pod volumes on scratch, away from etcd" =
         hasSubstring controller "zfs create -o mountpoint=/var/lib/k0s/kubelet/pods scratch/pods";
-      "only the throwaway pod volumes skip disk flushes" =
+      "scratch gets TRIM" = hasSubstring controller "zpool set autotrim=on scratch";
+      "only throwaway data skips disk flushes" =
         hasSubstring controller "zfs set sync=disabled scratch/pods"
+        && hasSubstring controller "zfs set sync=disabled scratch/containerd"
         && hasSubstring (pool (host false)) "zfs set sync=disabled scratch/pods\n"
         && !(hasSubstring (pool (host false)) "sync=disabled scratch\n");
       "podsExt4GiB puts the pod volumes on the ext4 volume and not on a dataset" =
