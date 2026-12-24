@@ -27,7 +27,6 @@ SSH_KEY=""
 HOSTNAME=""
 LUKS_PASSPHRASE=""
 ENCRYPT=1
-MGMT_HOST=""
 
 log() { echo "[nixfleet-bootstrap] $*"; }
 
@@ -39,7 +38,7 @@ while [[ $# -gt 0 ]]; do
     --hostname)    HOSTNAME="$2"; shift 2 ;;
     --luks-passphrase) LUKS_PASSPHRASE="$2"; shift 2 ;;
     --no-encrypt)  ENCRYPT=0; shift ;;
-    --mgmt-host)   MGMT_HOST="$2"; shift 2 ;;
+    --mgmt-host)   shift 2 ;; # autoinstall.nix passes it; nothing here uses it
     *) log "Unknown option: $1"; exit 1 ;;
   esac
 done

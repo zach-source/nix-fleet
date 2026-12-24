@@ -167,6 +167,7 @@ chroot "$T" bash /tmp/chroot.sh
 rm -f "$T/tmp/chroot.sh"
 
 log "checks"
+# shellcheck disable=SC2012  # kernel image names have no spaces or newlines
 lsinitrd_bin=$(ls "$T"/boot/initrd.img-* | head -1)
 chroot "$T" lsinitrd "/boot/$(basename "$lsinitrd_bin")" | grep -E "root.keyfile|zpool.cache|zfs.ko|crypttab" | awk '{print $NF}'
 grep -m3 -E "linux.*root=ZFS=" "$T/boot/grub/grub.cfg"
@@ -175,6 +176,7 @@ log "EFI entries: one per disk, both before PXE"
 # The second grub-install replaces the first disk's entry, so add it again.
 efibootmgr -q -c -d "$(readlink -f "$DISK_A")" -p 1 -L "ubuntu (A)" -l '\EFI\ubuntu\shimx64.efi'
 a=$(efibootmgr | grep -F "ubuntu (A)" | cut -c5-8)
+# shellcheck disable=SC1003  # the last backslash is literal text in single quotes
 b=$(efibootmgr | grep -F '\EFI\ubuntu-b\' | cut -c5-8)
 rest=$(efibootmgr | sed -n 's/^BootOrder: //p' | tr ',' '\n' | grep -vxE "$a|$b" | paste -sd, -)
 efibootmgr -q -o "$a,$b${rest:+,$rest}"
