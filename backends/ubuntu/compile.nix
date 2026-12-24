@@ -758,9 +758,25 @@ let
     # symlinks every packages binary into its own bin/.
     log "Installing system profile..."
     # nix-env does not create this directory, so the first apply on a host that
-    # no NixFleet installer prepared failed here.
-    mkdir -p "$NIXFLEET_ROOT"
+    # no NixFleet installer prepared failed here. Explicitly set 0755 so
+    # non-root deploy users can read generation symlinks even under strict root
+    # umasks (e.g. Kairos umask 0027).
+    mkdir -p -m 0755 "$NIXFLEET_ROOT"
+    chmod 0755 "$NIXFLEET_ROOT"
     nix-env --profile "$SYSTEM_LINK" --set "$SYSTEM_PATH"
+    ${optionalString isKairos ''
+      # On Kairos, /etc is an ephemeral overlay so /etc/bash.bashrc and
+      # /etc/profile.d/nix.sh reset on reboot. Symlink Nix binaries into
+      # persistent /usr/local/bin (which is on sshd's compiled-in PATH) so
+      # `nix copy --to ssh://...` (`nix-store --serve --write`) keeps working
+      # across reboots and A/B upgrades.
+      mkdir -p -m 0755 /usr/local/bin
+      for nix_bin in nix nix-store nix-env nix-daemon; do
+        if [ -x "/nix/var/nix/profiles/default/bin/$nix_bin" ] && { [ ! -e "/usr/local/bin/$nix_bin" ] || [ -L "/usr/local/bin/$nix_bin" ]; }; then
+          ln -sfn "/nix/var/nix/profiles/default/bin/$nix_bin" "/usr/local/bin/$nix_bin"
+        fi
+      done
+    ''}
 
     # Step 2: Create groups
     #

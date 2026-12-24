@@ -22,14 +22,15 @@ func TestStoreVerificationRejectsRemoteFailure(t *testing.T) {
 func registerBasePreflightPass(client *ssh.MockClient) {
 	client.RegisterCommandOutput("echo 'nixfleet-preflight-ok'", "nixfleet-preflight-ok\n", 0)
 	client.RegisterCommandOutput("sudo -n true", "", 0)
-	client.RegisterCommandOutput("df -k /nix", "10485760\n", 0) // 10GB
-	client.RegisterCommandOutput("df -k /var", "2097152\n", 0)  // 2GB
+	client.RegisterCommandOutput("df -k /nix ", "10485760\n", 0) // 10GB
+	client.RegisterCommandOutput("df -k /var ", "2097152\n", 0)  // 2GB
 	client.RegisterCommandOutput("systemctl is-active nix-daemon", "active\n", 0)
 	client.RegisterCommandOutput("nix --version", "nix (Nix) 2.24.0\n", 0)
 }
 
 func registerKairosPass(client *ssh.MockClient) {
 	registerBasePreflightPass(client)
+	client.RegisterCommandOutput("df -k /var/lib/nixfleet ", "13189012\n", 0) // ~12.6GB persistent
 	client.RegisterCommandOutput("sudo command -v kairos-agent", "/usr/bin/kairos-agent\n", 0)
 	client.RegisterCommandOutput("sudo kairos-agent state", "boot: active_boot\nin_ram: false\nwrite_protected: false\nkairos:\n  version: v4.9.3\n  flavor: ubuntu-24.04\n", 0)
 	client.RegisterCommandOutput("sudo for p in /nix /var/lib/nixfleet;", "ok:/nix ext4 rw,relatime\nok:/var/lib/nixfleet ext4 rw,relatime\n", 0)
@@ -227,6 +228,47 @@ func TestKairosPreflightFailures(t *testing.T) {
 		c, _ := findCheck(res, "nix_daemon")
 		if c.Passed {
 			t.Fatalf("expected nix_daemon failure, got %+v", c)
+		}
+	})
+
+	t.Run("small /var RAM overlay ignored when /var/lib/nixfleet has space", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		registerKairosPass(client)
+		// Simulate 4 GiB Kairos host where /var overlay is 977 MiB (< 1 GiB)
+		// while persistent /var/lib/nixfleet has 12.6 GiB.
+		client.RegisterCommandOutput("df -k /var ", "999340\n", 0)
+		client.RegisterCommandOutput("df -k /var/lib/nixfleet ", "13189012\n", 0)
+
+		res, err := NewChecker().runAll(ctx, client, "kairos-1", inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("runAll: %v", err)
+		}
+		if !res.Passed {
+			t.Fatalf("expected Kairos preflight to pass using /var/lib/nixfleet, got %+v", res.Checks)
+		}
+		if !client.CommandExecuted("df -k /var/lib/nixfleet") {
+			t.Fatalf("expected df -k /var/lib/nixfleet check, got %v", client.ExecLog)
+		}
+		if !client.CommandExecuted("/nix/var/nix/profiles/default/bin/nix --version") {
+			t.Fatalf("expected fallback nix path in checkNixDaemon, got %v", client.ExecLog)
+		}
+	})
+
+	t.Run("low /var/lib/nixfleet disk space rejected", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		registerKairosPass(client)
+		client.RegisterCommandOutput("df -k /var/lib/nixfleet ", "524288\n", 0) // 512 MiB
+
+		res, err := NewChecker().runAll(ctx, client, "kairos-1", inventory.BaseKairos)
+		if err != nil {
+			t.Fatalf("runAll: %v", err)
+		}
+		if res.Passed {
+			t.Fatal("expected failure when /var/lib/nixfleet has < 1GB")
+		}
+		c, _ := findCheck(res, "disk_space_var")
+		if c.Passed || !strings.Contains(c.Message, "/var/lib/nixfleet") {
+			t.Fatalf("unexpected disk_space_var result: %+v", c)
 		}
 	})
 }

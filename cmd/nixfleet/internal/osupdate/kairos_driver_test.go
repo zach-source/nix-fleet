@@ -146,9 +146,24 @@ func TestKairosDriverCheckPendingUpdates(t *testing.T) {
 		}
 	})
 
-	t.Run("staged_image with mismatched boot_id reports pending after fallback", func(t *testing.T) {
+	t.Run("staged_image with mismatched boot_id promotes on active_boot and reports 0 pending", func(t *testing.T) {
 		client := ssh.NewMockClient()
 		client.RegisterCommandOutput("kairos-agent state", "boot: active_boot\nkairos:\n  version: v4.9.3\n", 0)
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{"state_version":1,"kairos":{"booted_image":"`+testImg1+`","staged_image":"`+testImg2+`","staged_digest":"`+testDigest2+`","staged_boot_id":"boot-1"}}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-2\n", 0)
+
+		pending, err := d.CheckPendingUpdates(ctx, client, CheckOptions{TargetImage: testImg2})
+		if err != nil {
+			t.Fatalf("CheckPendingUpdates: %v", err)
+		}
+		if pending.TotalCount != 0 {
+			t.Fatalf("expected 0 pending after clean active_boot reboot into staged image, got %+v", pending)
+		}
+	})
+
+	t.Run("staged_image with mismatched boot_id reports pending after passive_boot fallback", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("kairos-agent state", "boot: passive_boot\nkairos:\n  version: v4.9.3\n", 0)
 		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{"state_version":1,"kairos":{"booted_image":"`+testImg1+`","staged_image":"`+testImg2+`","staged_boot_id":"boot-1"}}`, 0)
 		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-2\n", 0)
 
@@ -157,7 +172,22 @@ func TestKairosDriverCheckPendingUpdates(t *testing.T) {
 			t.Fatalf("CheckPendingUpdates: %v", err)
 		}
 		if pending.TotalCount != 1 {
-			t.Fatalf("expected 1 pending after boot fallback, got %+v", pending)
+			t.Fatalf("expected 1 pending after passive_boot fallback, got %+v", pending)
+		}
+	})
+
+	t.Run("staged_image with mismatched boot_id and live kairos.image mismatch stays pending", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("kairos-agent state", "boot: active_boot\nkairos:\n  version: v4.9.3\n  image: "+testImg1+"\n", 0)
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{"state_version":1,"kairos":{"booted_image":"`+testImg1+`","staged_image":"`+testImg2+`","staged_boot_id":"boot-1"}}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-2\n", 0)
+
+		pending, err := d.CheckPendingUpdates(ctx, client, CheckOptions{TargetImage: testImg2})
+		if err != nil {
+			t.Fatalf("CheckPendingUpdates: %v", err)
+		}
+		if pending.TotalCount != 1 {
+			t.Fatalf("expected 1 pending when live kairos.image still reports old image, got %+v", pending)
 		}
 	})
 
@@ -249,6 +279,24 @@ func TestKairosDriverStageUpgrade(t *testing.T) {
 		}
 		if res.PreviousImage != testImg2 || res.PreviousDigest != testDigest2 {
 			t.Fatalf("expected live image %q (%q) to win over stale state.json, got %q (%q)", testImg2, testDigest2, res.PreviousImage, res.PreviousDigest)
+		}
+	})
+
+	t.Run("promotes staged_image after clean active_boot reboot when kairos.image is empty", func(t *testing.T) {
+		client := ssh.NewMockClient()
+		client.RegisterCommandOutput("kairos-agent state", "boot: active_boot\nkairos:\n  version: v4.9.3\n", 0)
+		client.RegisterCommandOutput("sudo if [ -e /var/lib/nixfleet/state.json ]", `{"state_version":1,"kairos":{"booted_image":"v4.9.3","staged_image":"`+testImg2+`","staged_digest":"`+testDigest2+`","staged_boot_id":"boot-uuid-1"}}`, 0)
+		client.RegisterCommandOutput("cat /proc/sys/kernel/random/boot_id", "boot-uuid-2\n", 0)
+		client.RegisterCommandOutput("sudo kairos-agent upgrade --source", "upgrade staged\n", 0)
+
+		const testDigest3 = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+		const testImg3 = "ghcr.io/stigenai/k0s-kairos/base:v4.9.5@" + testDigest3
+		res, err := d.ApplyUpdates(ctx, client, ApplyOptions{TargetImage: testImg3})
+		if err != nil {
+			t.Fatalf("ApplyUpdates: %v", err)
+		}
+		if res.PreviousImage != testImg2 || res.PreviousDigest != testDigest2 {
+			t.Fatalf("expected promoted staged image %q (%q) as PreviousImage, got %q (%q)", testImg2, testDigest2, res.PreviousImage, res.PreviousDigest)
 		}
 	})
 
