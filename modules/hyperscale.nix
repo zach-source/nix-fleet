@@ -104,6 +104,15 @@ let
       # which made databases in CI jobs about 4 times slower.
       "ExecStart=-/sbin/zfs set sync=disabled scratch/pods"
     ]
+    ++ lib.optionals hasScratch [
+      # Without TRIM, the consumer NVMe drives of hs-6 became slow: 840 ms for a write
+      # (2026-12-24). Hard disks ignore it.
+      "ExecStart=-/sbin/zpool set autotrim=on scratch"
+    ]
+    ++ lib.optionals (hasScratch && cfg.scratchForController) [
+      # Images can be downloaded again. On a worker, they are in the top dataset.
+      "ExecStart=-/sbin/zfs set sync=disabled scratch/containerd"
+    ]
     # Last, so that a failure here does not keep the scratch pool away.
     ++ lib.optional (
       hasLinstor && cfg.linstorEncrypted
