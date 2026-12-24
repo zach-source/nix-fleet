@@ -766,10 +766,27 @@ in
         touch $out
       '';
 
+  hyperscale-zfs-panic-halt = mkCheck "hyperscale-zfs-panic-halt" (
+    let
+      host = ubuntuConfig [
+        ../modules/hyperscale.nix
+        ../modules/k0s.nix
+        { nixfleet.modules.hyperscale.enable = true; }
+      ];
+    in
+    {
+      "a ZFS assertion panics the kernel, from the boot and from the activation" =
+        hasSubstring host.files."/etc/tmpfiles.d/nixfleet-spl-panic-halt.conf".text
+          "spl_panic_halt - - - - 1"
+        && hasSubstring host.hooks.postActivate "/sys/module/spl/parameters/spl_panic_halt";
+    }
+  );
+
   hyperscale-scratch-controller = mkCheck "hyperscale-scratch-controller" (
     let
-      host =
-        forController:
+      host = hostWith 0;
+      hostWith =
+        ext4: forController:
         ubuntuConfig [
           ../modules/hyperscale.nix
           ../modules/k0s.nix
@@ -777,6 +794,7 @@ in
             nixfleet.modules.hyperscale = {
               enable = true;
               scratchForController = forController;
+              podsExt4GiB = ext4;
               scratchMirrors = [
                 [
                   "/dev/disk/by-id/wwn-0xA"
@@ -802,6 +820,18 @@ in
         hasSubstring controller "zfs set sync=disabled scratch/pods"
         && hasSubstring (pool (host false)) "zfs set sync=disabled scratch/pods\n"
         && !(hasSubstring (pool (host false)) "sync=disabled scratch\n");
+      "podsExt4GiB puts the pod volumes on the ext4 volume and not on a dataset" =
+        lib.all
+          (
+            c:
+            hasSubstring (pool (hostWith 600 c)) "ExecStart=-/usr/local/bin/nixfleet-hyperscale-pods 600\n"
+            && !(hasSubstring (pool (hostWith 600 c)) "scratch/pods")
+            && !((host c).files ? "/usr/local/bin/nixfleet-hyperscale-pods")
+          )
+          [
+            true
+            false
+          ];
       "a worker with pods in the top dataset still starts" =
         hasSubstring (pool (host false)) "ExecStart=-/bin/sh -c 'zfs list -H scratch/pods";
       "journald opens its files after the mount of /var/log" =
