@@ -12,6 +12,9 @@
 # - The VM caches its root disk (virtio_fs_cache = always): a program starts in
 #   1 ms instead of 3 ms. So a running pod does not see an update of a mounted
 #   ConfigMap or Secret.
+# - A container start in the VM can take 110 s (the default is 30 s). With heavy
+#   disk load, 30 s is too short, and each new try in the same VM can fail too.
+#   Keep it below the kubelet runtimeRequestTimeout (2 minutes).
 # - A privileged container gets only the devices of the VM, not of the host.
 #
 # QEMU finds its firmware below /opt/kata, which is a link to the Nix store.
@@ -123,9 +126,11 @@ let
       cp ${kernel}/vmlinux $out/share/kata-containers/vmlinux.container
       sed -e 's/^emptydir_mode = .*/emptydir_mode = "block-plain"/' \
         -e 's/^virtio_fs_cache = .*/virtio_fs_cache = "always"/' \
+        -e 's/^create_container_timeout = .*/create_container_timeout = 110/' \
         share/defaults/kata-containers/runtime-rs/configuration-qemu-runtime-rs.toml > $out/kata.toml
       grep -q '^emptydir_mode = "block-plain"' $out/kata.toml
       grep -q '^virtio_fs_cache = "always"' $out/kata.toml
+      grep -q '^create_container_timeout = 110' $out/kata.toml
       grep -q '^static_sandbox_resource_mgmt = true' $out/kata.toml
     '';
   };
