@@ -766,6 +766,22 @@ in
         touch $out
       '';
 
+  hyperscale-zfs-panic-halt = mkCheck "hyperscale-zfs-panic-halt" (
+    let
+      host = ubuntuConfig [
+        ../modules/hyperscale.nix
+        ../modules/k0s.nix
+        { nixfleet.modules.hyperscale.enable = true; }
+      ];
+    in
+    {
+      "a ZFS assertion panics the kernel, from the boot and from the activation" =
+        hasSubstring host.files."/etc/tmpfiles.d/nixfleet-spl-panic-halt.conf".text
+          "spl_panic_halt - - - - 1"
+        && hasSubstring host.hooks.postActivate "/sys/module/spl/parameters/spl_panic_halt";
+    }
+  );
+
   hyperscale-scratch-controller = mkCheck "hyperscale-scratch-controller" (
     let
       host =

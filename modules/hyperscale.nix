@@ -21,6 +21,9 @@
 #   - loads the zfs module now and at boot (modules-load.d)
 #   - caps the ZFS ARC at arcMaxGiB (modprobe.d for boot, sysfs for now), so
 #     the kubelet and the VMs keep their memory
+#   - sets spl_panic_halt=1, so a failed ZFS assertion panics the kernel. With
+#     kernel.panic set, the server then restarts. Without it, the server hangs
+#     but looks healthy.
 #   - labels the k8s node piraeus.io/satellite=true (runs a LINSTOR
 #     satellite), piraeus.io/storage=true (gets a storage pool) and
 #     nixfleet.io/hyperscale=true (kubelet --node-labels, via k0s.nix
@@ -200,6 +203,18 @@ in
         text = ''
           # Managed by NixFleet hyperscale module — ZFS ARC cap (${toString cfg.arcMaxGiB} GiB)
           options zfs zfs_arc_max=${arcBytes}
+        '';
+      };
+
+      # At boot, after the root pool is imported. In modprobe.d it would need a new
+      # initramfs, and an assertion at that import would start a restart loop.
+      "/etc/tmpfiles.d/nixfleet-spl-panic-halt.conf" = {
+        mode = "0644";
+        owner = "root";
+        group = "root";
+        text = ''
+          # Managed by NixFleet hyperscale module
+          w /sys/module/spl/parameters/spl_panic_halt - - - - 1
         '';
       };
 
@@ -448,6 +463,12 @@ in
       modprobe zfs 2>/dev/null || echo "hyperscale: WARNING modprobe zfs failed"
       echo ${arcBytes} > /sys/module/zfs/parameters/zfs_arc_max 2>/dev/null \
         || echo "hyperscale: WARNING could not set zfs_arc_max"
+    '';
+
+    nixfleet.hooks.postActivate = ''
+      # --- ZFS (NixFleet hyperscale module) ---
+      echo 1 > /sys/module/spl/parameters/spl_panic_halt 2>/dev/null \
+        || echo "hyperscale: WARNING could not set spl_panic_halt"
     '';
   };
 }
