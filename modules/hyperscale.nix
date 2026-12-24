@@ -206,6 +206,11 @@ in
       '';
     };
 
+    zfsFix = lib.mkEnableOption ''
+      a ZFS build with our fix for the free_children() panic (openzfs/zfs issue
+      20398). A service builds it with DKMS, and it starts at the next restart.
+      "zfs version" shows the tag nixfleet1. Secure Boot must be off'';
+
     arcMaxGiB = lib.mkOption {
       type = lib.types.int;
       default = 32;
@@ -405,6 +410,20 @@ in
         '';
       };
     }
+    // lib.optionalAttrs cfg.zfsFix {
+      "/usr/local/bin/nixfleet-zfs-fix" = {
+        mode = "0755";
+        owner = "root";
+        group = "root";
+        text = builtins.readFile ./hyperscale/zfs-fix.sh;
+      };
+      "/etc/nixfleet/zfs-free-children.patch" = {
+        mode = "0644";
+        owner = "root";
+        group = "root";
+        text = builtins.readFile ./hyperscale/zfs-free-children.patch;
+      };
+    }
     // lib.optionalAttrs (hasLinstor && cfg.linstorEncrypted) {
       "${luksScript}" = {
         mode = "0755";
@@ -468,55 +487,81 @@ in
       };
     };
 
-    nixfleet.systemd.units = lib.mkIf hasPools {
-      "nixfleet-hyperscale-zpool.service" = {
-        enabled = true;
-        text = ''
-          [Unit]
-          Description=Create ZFS pools (linstor, scratch) on hyperscale data disks
-          After=local-fs.target systemd-udev-settle.service zfs-import.target
-          # The pools must exist before the kubelet starts.
-          Before=k0sworker.service k0scontroller.service
+    nixfleet.systemd.units = lib.mkIf (hasPools || cfg.zfsFix) (
+      lib.optionalAttrs cfg.zfsFix {
+        # At each boot too, because a new kernel or package can bring the Ubuntu module back.
+        "nixfleet-zfs-fix.service" = {
+          enabled = true;
+          text = ''
+            [Unit]
+            Description=Build ZFS with the fix for the free_children() panic
+            Wants=network-online.target
+            After=network-online.target
 
-          [Service]
-          Type=oneshot
-          RemainAfterExit=yes
-          ${execStarts}
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/bin/nixfleet-zfs-fix /etc/nixfleet/zfs-free-children.patch nixfleet1
+            TimeoutStartSec=3600
+            Nice=19
+            IOSchedulingClass=idle
+            CPUQuota=800%
 
-          [Install]
-          WantedBy=multi-user.target
-        '';
-      };
-      "nixfleet-zpool-health.service" = {
-        # Only the timer starts it.
-        enabled = false;
-        text = ''
-          [Unit]
-          Description=Write the state of the ZFS pools to the log
+            [Install]
+            WantedBy=multi-user.target
+          '';
+        };
+      }
+      // lib.optionalAttrs hasPools {
+        "nixfleet-hyperscale-zpool.service" = {
+          enabled = true;
+          text = ''
+            [Unit]
+            Description=Create ZFS pools (linstor, scratch) on hyperscale data disks
+            After=local-fs.target systemd-udev-settle.service zfs-import.target
+            # The pools must exist before the kubelet starts.
+            Before=k0sworker.service k0scontroller.service
 
-          [Service]
-          Type=oneshot
-          ExecStart=${healthScript} ${
-            lib.concatStringsSep " " (lib.optional hasScratch "scratch" ++ lib.optional hasLinstor "linstor")
-          }
-          TimeoutStartSec=60
-        '';
-      };
-      "nixfleet-zpool-health.timer" = {
-        enabled = true;
-        text = ''
-          [Unit]
-          Description=Schedule for the ZFS pool check
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ${execStarts}
 
-          [Timer]
-          OnCalendar=*:0/10
-          RandomizedDelaySec=60
+            [Install]
+            WantedBy=multi-user.target
+          '';
+        };
+        "nixfleet-zpool-health.service" = {
+          # Only the timer starts it.
+          enabled = false;
+          text = ''
+            [Unit]
+            Description=Write the state of the ZFS pools to the log
 
-          [Install]
-          WantedBy=timers.target
-        '';
-      };
-    };
+            [Service]
+            Type=oneshot
+            ExecStart=${healthScript} ${
+              lib.concatStringsSep " " (lib.optional hasScratch "scratch" ++ lib.optional hasLinstor "linstor")
+            }
+            TimeoutStartSec=60
+          '';
+        };
+        "nixfleet-zpool-health.timer" = {
+          enabled = true;
+          text = ''
+            [Unit]
+            Description=Schedule for the ZFS pool check
+
+            [Timer]
+            OnCalendar=*:0/10
+            RandomizedDelaySec=60
+
+            [Install]
+            WantedBy=timers.target
+          '';
+        };
+      }
+    );
 
     nixfleet.k0s.worker.extraKubeletArgs = [
       "--node-labels=piraeus.io/satellite=true,piraeus.io/storage=true,nixfleet.io/hyperscale=true"

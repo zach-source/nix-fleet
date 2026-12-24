@@ -782,6 +782,32 @@ in
     }
   );
 
+  hyperscale-zfs-fix = mkCheck "hyperscale-zfs-fix" (
+    let
+      host =
+        fix:
+        (ubuntuConfig [
+          ../modules/hyperscale.nix
+          ../modules/k0s.nix
+          {
+            nixfleet.modules.hyperscale = {
+              enable = true;
+              zfsFix = fix;
+            };
+          }
+        ]);
+      unit = "nixfleet-zfs-fix.service";
+    in
+    {
+      "off by default" = !((host false).systemd.units ? ${unit});
+      "the service uses the installed script and patch" =
+        hasSubstring (host true).systemd.units.${unit}.text
+          "/usr/local/bin/nixfleet-zfs-fix /etc/nixfleet/zfs-free-children.patch"
+        && (host true).files ? "/usr/local/bin/nixfleet-zfs-fix"
+        && (host true).files ? "/etc/nixfleet/zfs-free-children.patch";
+    }
+  );
+
   hyperscale-scratch-controller = mkCheck "hyperscale-scratch-controller" (
     let
       host = hostWith 0;
