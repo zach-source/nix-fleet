@@ -761,7 +761,7 @@ let
     # no NixFleet installer prepared failed here. Explicitly set 0755 so
     # non-root deploy users can read generation symlinks even under strict root
     # umasks (e.g. Kairos umask 0027).
-    mkdir -p -m 0755 "$NIXFLEET_ROOT"
+    mkdir -p "$NIXFLEET_ROOT"
     chmod 0755 "$NIXFLEET_ROOT"
     nix-env --profile "$SYSTEM_LINK" --set "$SYSTEM_PATH"
     ${optionalString isKairos ''
