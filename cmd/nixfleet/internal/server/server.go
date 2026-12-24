@@ -10,6 +10,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -536,11 +537,16 @@ func (s *Server) handleRollbackHost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse generation from query
-	genStr := r.URL.Query().Get("generation")
-	generation := 0
-	if genStr != "" && genStr != "previous" {
-		fmt.Sscanf(genStr, "%d", &generation)
+	// No generation parameter means the previous generation. r.URL.Query()
+	// drops a pair that does not parse, so parse the query here.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	generation := 0 // 0 means previous
+	if err == nil && query.Has("generation") {
+		generation, err = nix.ParseRollbackTarget(query.Get("generation"))
+	}
+	if err != nil {
+		s.jsonError(w, "invalid generation: "+err.Error(), http.StatusBadRequest)
+		return
 	}
 
 	ctx := r.Context()

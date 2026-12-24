@@ -3,9 +3,11 @@ package nix
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -227,6 +229,19 @@ func parseGeneration(linkName string) int {
 		return gen
 	}
 	return 0
+}
+
+// ParseRollbackTarget reads a rollback target from the user. It accepts
+// "previous", which gives 0, or a whole number above 0.
+func ParseRollbackTarget(target string) (int, error) {
+	if target == "previous" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(target)
+	if err != nil || n < 1 {
+		return 0, errors.New("use \"previous\" or a whole number above 0")
+	}
+	return n, nil
 }
 
 // Rollback rolls back to a previous generation

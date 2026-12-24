@@ -462,14 +462,14 @@ func rollbackCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
 
+			generation, err := nix.ParseRollbackTarget(toGeneration)
+			if err != nil {
+				return fmt.Errorf("invalid --to %q: %w", toGeneration, err)
+			}
+
 			_, hosts, err := loadInventoryAndHosts(ctx)
 			if err != nil {
 				return err
-			}
-
-			generation := 0 // 0 means previous
-			if toGeneration != "previous" && toGeneration != "" {
-				fmt.Sscanf(toGeneration, "%d", &generation)
 			}
 
 			if dryRun {
@@ -533,7 +533,7 @@ func rollbackCmd() *cobra.Command {
 	}
 
 	cmd.Flags().BoolVar(&failOnError, "fail-on-error", false, "Return an error when any host operation fails")
-	cmd.Flags().StringVar(&toGeneration, "to", "previous", "Target generation (previous or generation number)")
+	cmd.Flags().StringVar(&toGeneration, "to", "previous", `Target generation ("previous" or a generation number above 0)`)
 
 	return cmd
 }
