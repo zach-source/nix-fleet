@@ -4032,11 +4032,11 @@ Examples:
 					var err error
 					req, err = pkiCfg.GetHostCertRequest(hostname, certName)
 					if err != nil {
-						req = nil // Fall back to manual construction
+						return fmt.Errorf("certificate config for %s: %w", hostname, err)
 					}
 				}
 
-				// If no config or config failed, build manually
+				// Without a config, build the request from the flags
 				if req == nil {
 					req = &pki.CertRequest{
 						Hostname: hostname,

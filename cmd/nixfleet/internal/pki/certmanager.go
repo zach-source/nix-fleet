@@ -17,9 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -625,27 +627,28 @@ func ParseValidityDuration(s string) (time.Duration, error) {
 
 	s = strings.TrimSpace(strings.ToLower(s))
 
-	// Handle special suffixes
-	if strings.HasSuffix(s, "d") {
-		days := strings.TrimSuffix(s, "d")
-		var d int
-		if _, err := fmt.Sscanf(days, "%d", &d); err != nil {
-			return 0, fmt.Errorf("invalid days format: %s", s)
+	unit := 24 * time.Hour
+	count, ok := strings.CutSuffix(s, "d")
+	if !ok {
+		count, ok = strings.CutSuffix(s, "y")
+		unit = 365 * 24 * time.Hour
+	}
+	if ok {
+		n, err := strconv.Atoi(count)
+		if err != nil || n < 1 || n > int(math.MaxInt64/unit) {
+			return 0, fmt.Errorf("invalid validity %q: want a whole number from 1 to %d before the unit", s, math.MaxInt64/int64(unit))
 		}
-		return time.Duration(d) * 24 * time.Hour, nil
+		return time.Duration(n) * unit, nil
 	}
 
-	if strings.HasSuffix(s, "y") {
-		years := strings.TrimSuffix(s, "y")
-		var y int
-		if _, err := fmt.Sscanf(years, "%d", &y); err != nil {
-			return 0, fmt.Errorf("invalid years format: %s", s)
-		}
-		return time.Duration(y) * 365 * 24 * time.Hour, nil
+	d, err := time.ParseDuration(s)
+	if err != nil {
+		return 0, err
 	}
-
-	// Fall back to standard duration parsing
-	return time.ParseDuration(s)
+	if d <= 0 {
+		return 0, fmt.Errorf("invalid validity %q: must be more than zero", s)
+	}
+	return d, nil
 }
 
 // StartWebhookServer starts the cert-manager webhook server
