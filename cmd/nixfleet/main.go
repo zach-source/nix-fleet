@@ -605,6 +605,9 @@ Use --all to show extended status including update counts and drift.`,
 
 				// Read state for extended info
 				hostState, _ := stateMgr.ReadState(ctx, client)
+				if host.Base == inventory.BaseKairos && hostState != nil {
+					(&osupdate.KairosDriver{}).ReconcileHostState(ctx, client, hostState)
+				}
 
 				if showAll {
 					driftStr := "-"
@@ -815,6 +818,14 @@ func osUpdateCheckCmd() *cobra.Command {
 
 				fmt.Printf("%s (%s):\n", host.Name, host.Base)
 				if kd, ok := driver.(*osupdate.KairosDriver); ok {
+					if !dryRun {
+						stateMgr := state.NewManager()
+						if hs, rerr := stateMgr.ReadState(ctx, client); rerr == nil && hs != nil {
+							if kd.ReconcileHostState(ctx, client, hs) {
+								_ = stateMgr.WriteState(ctx, client, hs)
+							}
+						}
+					}
 					if st, serr := kd.GetState(ctx, client); serr == nil && st != nil {
 						fmt.Printf("  Boot mode:        %s\n", st.BootMode)
 						fmt.Printf("  Kairos version:   %s (%s)\n", st.Kairos.Version, st.Kairos.Flavor)

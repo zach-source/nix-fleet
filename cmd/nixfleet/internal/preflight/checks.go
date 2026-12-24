@@ -54,11 +54,15 @@ func (c *Checker) runAll(ctx context.Context, client Execer, host, hostBase stri
 	}
 
 	// Run checks in order
+	varCheck := c.checkDiskSpaceVar
+	if hostBase == inventory.BaseKairos {
+		varCheck = c.checkDiskSpaceVarKairos
+	}
 	checks := []func(context.Context, Execer) CheckResult{
 		c.checkSSHConnectivity,
 		c.checkSudoPermissions,
 		c.checkDiskSpaceNix,
-		c.checkDiskSpaceVar,
+		varCheck,
 	}
 
 	// Add platform-specific checks
@@ -164,6 +168,13 @@ func (c *Checker) checkDiskSpaceVar(ctx context.Context, client Execer) CheckRes
 	return c.checkDiskSpace(ctx, client, "/var", "disk_space_var", 1) // 1GB minimum
 }
 
+// checkDiskSpaceVarKairos verifies sufficient disk space in /var/lib/nixfleet.
+// On Kairos, /var is a RAM-backed ephemeral overlay (e.g. 25% of RAM), while
+// /var/lib/nixfleet is bind-mounted from persistent COS_PERSISTENT storage.
+func (c *Checker) checkDiskSpaceVarKairos(ctx context.Context, client Execer) CheckResult {
+	return c.checkDiskSpace(ctx, client, "/var/lib/nixfleet", "disk_space_var", 1) // 1GB minimum
+}
+
 // checkDiskSpace checks available disk space on a path
 func (c *Checker) checkDiskSpace(ctx context.Context, client Execer, path, name string, minGB int) CheckResult {
 	result := CheckResult{
@@ -242,8 +253,9 @@ func (c *Checker) checkNixDaemon(ctx context.Context, client Execer) CheckResult
 		return result
 	}
 
-	// Also verify nix command works
-	output, err = client.Exec(ctx, "nix --version")
+	// Also verify nix command works (fallback to multi-user profile bin when
+	// non-interactive SSH PATH does not source /etc/profile.d/nix.sh, e.g. on Kairos).
+	output, err = client.Exec(ctx, "nix --version 2>/dev/null || /nix/var/nix/profiles/default/bin/nix --version")
 	if err != nil || output == nil || output.ExitCode != 0 {
 		result.Passed = false
 		result.Message = "Nix command not available"

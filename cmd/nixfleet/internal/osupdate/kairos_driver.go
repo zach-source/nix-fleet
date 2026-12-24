@@ -133,6 +133,65 @@ func (k *KairosDriver) readBootID(ctx context.Context, client Execer) string {
 	return strings.TrimSpace(res.Stdout)
 }
 
+// ReconcileKairosState promotes a staged Kairos image to BootedImage once the
+// host has rebooted (boot_id changed) cleanly into active_boot.
+//
+// Kairos v4.9.x `kairos-agent state` reports `boot: active_boot` and
+// `kairos.version` without an OCI image reference. Without promoting
+// `staged_image` after a clean `active_boot` reboot, `state.json` would keep
+// stale `booted_image`/`staged_image` values, causing `os-update check` to
+// report the already-booted image as pending and `os-update rollback` to lack
+// the previous digest.
+//
+// If the host booted into `passive_boot` or `recovery_boot` (A/B fallback), or
+// if live `kairos-agent state` explicitly reports a different `kairos.image`,
+// promotion is skipped so the upgrade remains pending.
+func ReconcileKairosState(st *KairosRuntimeState, hs *state.HostState, bootID string) bool {
+	if hs == nil || hs.Kairos == nil || hs.Kairos.StagedImage == "" {
+		return false
+	}
+	if hs.Kairos.StagedBootID == "" || bootID == "" || bootID == hs.Kairos.StagedBootID {
+		return false
+	}
+	if st == nil || st.BootMode != "active_boot" {
+		return false
+	}
+	if st.Kairos.Image != "" && st.Kairos.Image != hs.Kairos.StagedImage {
+		return false
+	}
+
+	hs.Kairos.BootedImage = hs.Kairos.StagedImage
+	if hs.Kairos.StagedDigest != "" {
+		hs.Kairos.BootedDigest = hs.Kairos.StagedDigest
+	} else if m := sha256DigestRegex.FindStringSubmatch(hs.Kairos.StagedImage); m != nil {
+		hs.Kairos.BootedDigest = "sha256:" + strings.ToLower(m[1])
+	}
+	hs.Kairos.StagedImage = ""
+	hs.Kairos.StagedDigest = ""
+	hs.Kairos.StagedBootID = ""
+	hs.Kairos.StagedAt = time.Time{}
+	hs.Kairos.BootMode = st.BootMode
+	if st.Kairos.Version != "" {
+		hs.Kairos.Version = st.Kairos.Version
+	}
+	hs.RebootRequired = false
+	return true
+}
+
+// ReconcileHostState queries live Kairos runtime state and boot_id, promoting
+// any staged image in hs that has now booted cleanly into active_boot.
+func (k *KairosDriver) ReconcileHostState(ctx context.Context, client Execer, hs *state.HostState) bool {
+	if hs == nil || hs.Kairos == nil || hs.Kairos.StagedImage == "" || hs.Kairos.StagedBootID == "" {
+		return false
+	}
+	st, err := k.GetState(ctx, client)
+	if err != nil || st == nil {
+		return false
+	}
+	bootID := k.readBootID(ctx, client)
+	return ReconcileKairosState(st, hs, bootID)
+}
+
 func (k *KairosDriver) CheckPendingUpdates(ctx context.Context, client Execer, opts CheckOptions) (*PendingUpdates, error) {
 	st, err := k.GetState(ctx, client)
 	if err != nil {
@@ -143,6 +202,12 @@ func (k *KairosDriver) CheckPendingUpdates(ctx context.Context, client Execer, o
 	hs, err := k.readHostState(ctx, client)
 	if err != nil {
 		return nil, err
+	}
+
+	var bootID string
+	if hs != nil && hs.Kairos != nil && hs.Kairos.StagedImage != "" && hs.Kairos.StagedBootID != "" {
+		bootID = k.readBootID(ctx, client)
+		ReconcileKairosState(st, hs, bootID)
 	}
 
 	current := st.Kairos.Image
@@ -161,7 +226,9 @@ func (k *KairosDriver) CheckPendingUpdates(ctx context.Context, client Execer, o
 				if hs.Kairos.StagedBootID == "" {
 					alreadyStaged = true
 				} else {
-					bootID := k.readBootID(ctx, client)
+					if bootID == "" {
+						bootID = k.readBootID(ctx, client)
+					}
 					alreadyStaged = bootID != "" && hs.Kairos.StagedBootID == bootID
 				}
 			}
@@ -247,13 +314,18 @@ func (k *KairosDriver) ApplyUpdates(ctx context.Context, client Execer, opts App
 }
 
 // resolveCurrentImage determines the currently-booted image and digest,
-// preferring live `kairos-agent state` over cached state.json `booted_image`.
-func (k *KairosDriver) resolveCurrentImage(ctx context.Context, client Execer, hs *state.HostState) (img, digest string) {
+// preferring live `kairos-agent state` over cached state.json `booted_image`
+// and promoting a staged image once a clean `active_boot` reboot completes.
+func (k *KairosDriver) resolveCurrentImage(ctx context.Context, client Execer, hs *state.HostState, bootID string) (img, digest string) {
 	var liveImage, liveVersion string
-	if st, err := k.GetState(ctx, client); err == nil && st != nil {
+	var st *KairosRuntimeState
+	if got, err := k.GetState(ctx, client); err == nil && got != nil {
+		st = got
 		liveImage = st.Kairos.Image
 		liveVersion = st.Kairos.Version
 	}
+
+	ReconcileKairosState(st, hs, bootID)
 
 	switch {
 	case liveImage != "":
@@ -285,9 +357,8 @@ func (k *KairosDriver) StageUpgrade(ctx context.Context, client Execer, targetRe
 	if err != nil {
 		return nil, err
 	}
-	prevImg, prevDigest := k.resolveCurrentImage(ctx, client, hs)
-
 	bootID := k.readBootID(ctx, client)
+	prevImg, prevDigest := k.resolveCurrentImage(ctx, client, hs, bootID)
 	res := &UpdateResult{
 		StartTime: time.Now(),
 	}
@@ -345,9 +416,8 @@ func (k *KairosDriver) Rollback(ctx context.Context, client Execer, previousRef 
 	if err != nil {
 		return nil, err
 	}
-	curImg, curDigest := k.resolveCurrentImage(ctx, client, hs)
-
 	bootID := k.readBootID(ctx, client)
+	curImg, curDigest := k.resolveCurrentImage(ctx, client, hs, bootID)
 	res := &UpdateResult{
 		StartTime: time.Now(),
 	}
