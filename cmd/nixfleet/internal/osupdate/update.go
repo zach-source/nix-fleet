@@ -19,6 +19,13 @@ type UpdateResult struct {
 	EndTime         time.Time
 	Stdout          string
 	Stderr          string
+
+	// Kairos-specific metadata populated on stage/rollback.
+	PreviousImage  string
+	PreviousDigest string
+	StagedImage    string
+	StagedDigest   string
+	BootID         string
 }
 
 // PackageUpdate represents a single package update
@@ -45,7 +52,7 @@ type PendingPackage struct {
 }
 
 // RefreshPackageCache runs apt-get update to refresh package lists
-func (u *Updater) RefreshPackageCache(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) RefreshPackageCache(ctx context.Context, client Execer) error {
 	result, err := client.ExecSudo(ctx, "apt-get update")
 	if err != nil {
 		return fmt.Errorf("failed to refresh package cache: %w", err)
@@ -59,7 +66,7 @@ func (u *Updater) RefreshPackageCache(ctx context.Context, client *ssh.Client) e
 }
 
 // CheckPendingUpdates returns information about available updates
-func (u *Updater) CheckPendingUpdates(ctx context.Context, client *ssh.Client) (*PendingUpdates, error) {
+func (u *Updater) CheckPendingUpdates(ctx context.Context, client Execer) (*PendingUpdates, error) {
 	// First, refresh the cache
 	if err := u.RefreshPackageCache(ctx, client); err != nil {
 		return nil, err
@@ -106,7 +113,7 @@ func (u *Updater) CheckPendingUpdates(ctx context.Context, client *ssh.Client) (
 }
 
 // ApplySecurityUpdates applies only security updates
-func (u *Updater) ApplySecurityUpdates(ctx context.Context, client *ssh.Client) (*UpdateResult, error) {
+func (u *Updater) ApplySecurityUpdates(ctx context.Context, client Execer) (*UpdateResult, error) {
 	result := &UpdateResult{
 		StartTime: time.Now(),
 	}
@@ -134,7 +141,7 @@ func (u *Updater) ApplySecurityUpdates(ctx context.Context, client *ssh.Client) 
 }
 
 // ApplyAllUpdates applies all available updates (security + regular)
-func (u *Updater) ApplyAllUpdates(ctx context.Context, client *ssh.Client) (*UpdateResult, error) {
+func (u *Updater) ApplyAllUpdates(ctx context.Context, client Execer) (*UpdateResult, error) {
 	result := &UpdateResult{
 		StartTime: time.Now(),
 	}
@@ -184,7 +191,7 @@ func (u *Updater) ApplyAllUpdates(ctx context.Context, client *ssh.Client) (*Upd
 }
 
 // ApplyDistUpgrade applies dist-upgrade (may add/remove packages)
-func (u *Updater) ApplyDistUpgrade(ctx context.Context, client *ssh.Client) (*UpdateResult, error) {
+func (u *Updater) ApplyDistUpgrade(ctx context.Context, client Execer) (*UpdateResult, error) {
 	result := &UpdateResult{
 		StartTime: time.Now(),
 	}
@@ -223,7 +230,7 @@ func (u *Updater) IsRebootRequired(ctx context.Context, client Execer) (bool, er
 }
 
 // GetRebootRequiredPackages returns the list of packages that triggered reboot requirement
-func (u *Updater) GetRebootRequiredPackages(ctx context.Context, client *ssh.Client) ([]string, error) {
+func (u *Updater) GetRebootRequiredPackages(ctx context.Context, client Execer) ([]string, error) {
 	result, err := client.Exec(ctx, "cat /var/run/reboot-required.pkgs 2>/dev/null || true")
 	if err != nil {
 		return nil, fmt.Errorf("failed to get reboot required packages: %w", err)
@@ -238,7 +245,7 @@ func (u *Updater) GetRebootRequiredPackages(ctx context.Context, client *ssh.Cli
 }
 
 // ScheduleReboot schedules a system reboot
-func (u *Updater) ScheduleReboot(ctx context.Context, client *ssh.Client, delay time.Duration) error {
+func (u *Updater) ScheduleReboot(ctx context.Context, client Execer, delay time.Duration) error {
 	minutes := int(delay.Minutes())
 	if minutes < 1 {
 		minutes = 1
@@ -257,7 +264,7 @@ func (u *Updater) ScheduleReboot(ctx context.Context, client *ssh.Client, delay 
 }
 
 // CancelReboot cancels a scheduled reboot
-func (u *Updater) CancelReboot(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) CancelReboot(ctx context.Context, client Execer) error {
 	result, err := client.ExecSudo(ctx, ssh.CancelRebootCommand("NixFleet cancelled scheduled reboot"))
 	if err != nil {
 		return fmt.Errorf("failed to cancel reboot: %w", err)
@@ -272,7 +279,7 @@ func (u *Updater) CancelReboot(ctx context.Context, client *ssh.Client) error {
 }
 
 // Cleanup removes old packages and cleans apt cache
-func (u *Updater) Cleanup(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) Cleanup(ctx context.Context, client Execer) error {
 	// Remove orphaned packages
 	result, err := client.ExecSudo(ctx, "apt-get autoremove -y")
 	if err != nil {

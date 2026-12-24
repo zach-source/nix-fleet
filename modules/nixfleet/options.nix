@@ -295,6 +295,7 @@ in
       base = mkOption {
         type = types.enum [
           "ubuntu"
+          "kairos"
           "nixos"
           "darwin"
           "dgx"
@@ -316,6 +317,12 @@ in
           fwupdmgr for firmware. NixFleet has no firmware story, so it would
           only ever do half the job while racing the dashboard for the same
           packages. See docs.nvidia.com/dgx/dgx-spark/os-and-component-update.
+
+          'kairos' is an immutable Ubuntu-based Kairos OS image upgraded
+          atomically via OCI images (`kairos-agent`). It uses the Ubuntu backend
+          for Nix closures, systemd units, files, and boot-time secrets
+          decryption, but `nixfleet.apt` is forbidden and APT reconciliation
+          is skipped at activation time.
 
           'synology' hosts are managed via the DSM API (Model B), not SSH.
           'network' hosts are switches managed over their HTTP API (Model B).

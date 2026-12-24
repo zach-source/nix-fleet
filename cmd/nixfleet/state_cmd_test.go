@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/nixfleet/nixfleet/internal/inventory"
 	"github.com/nixfleet/nixfleet/internal/nix"
 )
 
@@ -99,5 +100,18 @@ func TestExpectedManagedFilesMissingSource(t *testing.T) {
 	}
 	if len(skipped) != 1 || skipped[0] != "/etc/nope.conf" {
 		t.Fatalf("expected /etc/nope.conf skipped, got %v", skipped)
+	}
+}
+
+func TestSupportsStateAdopt(t *testing.T) {
+	for _, base := range []string{inventory.BaseUbuntu, inventory.BaseDGX, inventory.BaseKairos} {
+		if !supportsStateAdopt(base) {
+			t.Errorf("supportsStateAdopt(%q) = false, want true", base)
+		}
+	}
+	for _, base := range []string{inventory.BaseNixOS, inventory.BaseDarwin, inventory.BaseSynology, inventory.BaseNetwork, "unknown"} {
+		if supportsStateAdopt(base) {
+			t.Errorf("supportsStateAdopt(%q) = true, want false", base)
+		}
 	}
 }

@@ -15,6 +15,7 @@ var dryRunCommands = map[string]bool{
 	"nixfleet rollback":                    true,
 	"nixfleet status":                      true,
 	"nixfleet os-update apply":             true,
+	"nixfleet os-update rollback":          true,
 	"nixfleet os-update policy":            true,
 	"nixfleet os-update release-upgrade":   true,
 	"nixfleet nix update":                  true,

@@ -6,8 +6,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-
-	"github.com/nixfleet/nixfleet/internal/ssh"
 )
 
 // Policy represents an OS update policy
@@ -88,7 +86,7 @@ func NewUpdater() *Updater {
 }
 
 // ConfigureSecurityDaily configures unattended-upgrades for security updates
-func (u *Updater) ConfigureSecurityDaily(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) ConfigureSecurityDaily(ctx context.Context, client Execer) error {
 	// Configure unattended-upgrades for security-only updates
 	config := `// Nix-managed unattended-upgrades configuration
 // Security updates only - applied daily
@@ -161,7 +159,7 @@ APT::Periodic::AutocleanInterval "7";
 }
 
 // ConfigureFullWeekly configures updates for full weekly upgrades
-func (u *Updater) ConfigureFullWeekly(ctx context.Context, client *ssh.Client, window string) error {
+func (u *Updater) ConfigureFullWeekly(ctx context.Context, client Execer, window string) error {
 	// For full-weekly, we use unattended-upgrades with all origins
 	config := `// Nix-managed unattended-upgrades configuration
 // Full updates - applied weekly
@@ -226,7 +224,7 @@ APT::Periodic::AutocleanInterval "7";
 }
 
 // ConfigureManual disables automatic updates
-func (u *Updater) ConfigureManual(ctx context.Context, client *ssh.Client) error {
+func (u *Updater) ConfigureManual(ctx context.Context, client Execer) error {
 	// Disable auto-upgrades
 	autoConfig := `// Disable automatic updates (manual policy)
 APT::Periodic::Update-Package-Lists "0";
@@ -250,7 +248,7 @@ APT::Periodic::AutocleanInterval "0";
 }
 
 // ConfigurePolicy applies a policy configuration to a host
-func (u *Updater) ConfigurePolicy(ctx context.Context, client *ssh.Client, config PolicyConfig) error {
+func (u *Updater) ConfigurePolicy(ctx context.Context, client Execer, config PolicyConfig) error {
 	// First, apply package holds if any
 	if len(config.HeldPackages) > 0 {
 		if err := u.HoldPackages(ctx, client, config.HeldPackages); err != nil {

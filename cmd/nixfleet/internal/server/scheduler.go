@@ -2,12 +2,14 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"github.com/nixfleet/nixfleet/internal/inventory"
+	"github.com/nixfleet/nixfleet/internal/osupdate"
+	"github.com/nixfleet/nixfleet/internal/ssh"
+	"github.com/nixfleet/nixfleet/internal/state"
 )
 
 // Scheduler runs periodic background tasks
@@ -144,6 +146,11 @@ func (s *Scheduler) runDriftCheck(ctx context.Context) {
 	}
 }
 
+type schedulerExecer interface {
+	Exec(ctx context.Context, cmd string) (*ssh.ExecResult, error)
+	ExecSudo(ctx context.Context, cmd string) (*ssh.ExecResult, error)
+}
+
 // runUpdateCheck checks for pending OS updates
 func (s *Scheduler) runUpdateCheck(ctx context.Context) {
 	hosts := s.server.inventory.AllHosts()
@@ -152,11 +159,10 @@ func (s *Scheduler) runUpdateCheck(ctx context.Context) {
 	totalSecurity := 0
 
 	for _, host := range hosts {
-		// Exact "ubuntu" on purpose, not IsAptManaged: DGX hosts are
-		// apt-managed, but their updates are DGX Dashboard's to drive (and
-		// include firmware, which we can't touch), so they stay out of the
-		// update scheduler entirely.
-		if host.Base != inventory.BaseUbuntu {
+		// Only check hosts whose OS updates are driven by NixFleet (Ubuntu APT
+		// and Kairos OCI). NixOS updates via Nix flakes, and DGX updates belong
+		// to NVIDIA tooling.
+		if !host.SupportsOSUpdates() || host.Base == inventory.BaseNixOS {
 			continue
 		}
 
@@ -166,38 +172,80 @@ func (s *Scheduler) runUpdateCheck(ctx context.Context) {
 			continue
 		}
 
-		// Check for updates using apt
-		result, err := client.Exec(ctx, "apt-get update -qq && apt-get -s upgrade 2>/dev/null | grep -c '^Inst' || echo 0")
+		pending, security, err := s.checkHostUpdates(ctx, host, client)
 		if err != nil {
+			log.Printf("Scheduler: update check %s - failed: %v", host.Name, err)
 			continue
 		}
 
-		var pending int
-		if _, err := fmt.Sscanf(result.Stdout, "%d", &pending); err == nil && pending > 0 {
-			totalUpdates += pending
-		}
-
-		// Check security updates
-		secResult, err := client.Exec(ctx, "apt-get -s upgrade 2>/dev/null | grep -c security || echo 0")
-		if err == nil {
-			var security int
-			if _, err := fmt.Sscanf(secResult.Stdout, "%d", &security); err == nil {
-				totalSecurity += security
-			}
-		}
-
-		// Update state
-		hostState, _ := s.server.stateMgr.ReadState(ctx, client)
-		if hostState != nil {
-			hostState.PendingUpdates = pending
-			hostState.LastUpdateCheck = time.Now()
-			s.server.stateMgr.WriteState(ctx, client, hostState)
-		}
+		totalUpdates += pending
+		totalSecurity += security
 	}
 
 	if totalUpdates > 0 {
 		log.Printf("Scheduler: update check found %d pending updates (%d security)", totalUpdates, totalSecurity)
 	}
+}
+
+func (s *Scheduler) checkHostUpdates(ctx context.Context, host *inventory.Host, client schedulerExecer) (pending int, security int, err error) {
+	driver, err := osupdate.DriverForBase(host.Base)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	if host.Base == inventory.BaseNixOS {
+		return 0, 0, nil
+	}
+
+	opts := osupdate.CheckOptions{
+		TargetImage: host.OSUpdate.KairosImage,
+		Registry:    host.OSUpdate.KairosRegistry,
+	}
+	res, err := driver.CheckPendingUpdates(ctx, client, opts)
+	if err != nil {
+		return 0, 0, err
+	}
+
+	pending = res.TotalCount
+	security = len(res.SecurityUpdates)
+
+	hostState, _ := s.server.stateMgr.ReadState(ctx, client)
+	if hostState != nil {
+		hostState.PendingUpdates = pending
+		hostState.SecurityUpdates = security
+		hostState.LastUpdateCheck = time.Now()
+		if kd, ok := driver.(*osupdate.KairosDriver); ok {
+			if rebootReq, rerr := kd.IsRebootRequired(ctx, client); rerr == nil {
+				hostState.RebootRequired = rebootReq
+				if !rebootReq && hostState.Kairos != nil && (hostState.Kairos.StagedImage != "" || hostState.Kairos.StagedDigest != "") {
+					hostState.Kairos.StagedImage = ""
+					hostState.Kairos.StagedDigest = ""
+					hostState.Kairos.StagedBootID = ""
+					hostState.Kairos.StagedAt = time.Time{}
+				}
+			}
+			if kst, kerr := kd.GetState(ctx, client); kerr == nil && kst != nil {
+				if hostState.Kairos == nil {
+					hostState.Kairos = &state.KairosState{}
+				}
+				hostState.Kairos.BootMode = kst.BootMode
+				hostState.Kairos.Version = kst.Kairos.Version
+				hostState.Kairos.Flavor = kst.Kairos.Flavor
+				if kst.Kairos.Image != "" {
+					if hostState.Kairos.BootedImage != kst.Kairos.Image {
+						hostState.Kairos.BootedDigest = ""
+					}
+					hostState.Kairos.BootedImage = kst.Kairos.Image
+					if _, digest, verr := osupdate.ValidateKairosImageRef(kst.Kairos.Image, true); verr == nil && digest != "" {
+						hostState.Kairos.BootedDigest = digest
+					}
+				}
+			}
+		}
+		_ = s.server.stateMgr.WriteState(ctx, client, hostState)
+	}
+
+	return pending, security, nil
 }
 
 // runHealthCheck checks host connectivity and service health

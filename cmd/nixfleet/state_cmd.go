@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nixfleet/nixfleet/internal/inventory"
 	"github.com/nixfleet/nixfleet/internal/nix"
 	"github.com/nixfleet/nixfleet/internal/ssh"
 	"github.com/nixfleet/nixfleet/internal/state"
@@ -77,8 +78,8 @@ state anyway. Run with --dry-run first to see the drift report.`,
 			for _, host := range hosts {
 				fmt.Printf("Host: %s (%s @ %s)\n", host.Name, host.Base, host.Addr)
 
-				if !host.IsAptManaged() {
-					fmt.Printf("  skip: adopt only supports apt-managed hosts (base=%s)\n\n", host.Base)
+				if !supportsStateAdopt(host.Base) {
+					fmt.Printf("  skip: adopt only supports ubuntu-backend hosts (base=%s)\n\n", host.Base)
 					skipped++
 					continue
 				}
@@ -245,6 +246,10 @@ func realizeAndRead(path string) ([]byte, error) {
 		_ = exec.Command("nix-store", "--realise", sp).Run()
 	}
 	return os.ReadFile(path)
+}
+
+func supportsStateAdopt(base string) bool {
+	return inventory.NormalizeBase(base) == inventory.BaseUbuntu
 }
 
 // storePathPrefix returns the /nix/store/<hash>-<name> root of a path inside the

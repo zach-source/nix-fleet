@@ -60,6 +60,7 @@ let
       "internal/nix"
       "internal/pki"
       "internal/preflight"
+      "internal/reboot"
       "internal/ssh"
       "internal/state"
     ] [ ] [ ] 900;
@@ -91,6 +92,7 @@ let
     nix = goTest "nix" "internal/nix" [
       "internal/hostlock"
       "internal/inventory"
+      "internal/reboot"
       "internal/ssh"
       "internal/state"
     ] [ ] [ ] 900;
@@ -98,8 +100,10 @@ let
     nodestatus = goTest "nodestatus" "internal/nodestatus" [ ] [ ] [ ] 900;
 
     osupdate = goTest "osupdate" "internal/osupdate" [
+      "internal/hostlock"
       "internal/inventory"
       "internal/ssh"
+      "internal/state"
     ] [ ] [ ] 900;
 
     pki = goTest "pki" "internal/pki" [
@@ -108,8 +112,10 @@ let
     ] [ ] [ ] 900;
 
     preflight = goTest "preflight" "internal/preflight" [
+      "internal/hostlock"
       "internal/inventory"
       "internal/ssh"
+      "internal/state"
     ] [ ] [ ] 900;
 
     pullmode = goTest "pullmode" "internal/pullmode" [
@@ -119,8 +125,10 @@ let
     ] [ ] [ ] 900;
 
     reboot = goTest "reboot" "internal/reboot" [
+      "internal/hostlock"
       "internal/inventory"
       "internal/ssh"
+      "internal/state"
     ] [ ] [ ] 900;
 
     secrets = goTest "secrets" "internal/secrets" [
@@ -136,9 +144,11 @@ let
       "internal/inventory"
       "internal/k0s"
       "internal/nix"
+      "internal/osupdate"
       "internal/pki"
       "internal/preflight"
       "internal/pullmode"
+      "internal/reboot"
       "internal/ssh"
       "internal/state"
     ] [ ] [ pkgs.nodejs ] 1200;

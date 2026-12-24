@@ -110,6 +110,7 @@ func TestRunActivatesEveryKnownBase(t *testing.T) {
 	for _, tc := range []struct{ base, want string }{
 		{"ubuntu", "activate-ubuntu"},
 		{"dgx", "activate-ubuntu"},
+		{"kairos", "activate-ubuntu"},
 		{"nixos", "activate-nixos:switch"},
 		{"darwin", "activate-darwin:switch"},
 	} {

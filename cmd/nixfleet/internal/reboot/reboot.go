@@ -3,14 +3,20 @@ package reboot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nixfleet/nixfleet/internal/inventory"
 	"github.com/nixfleet/nixfleet/internal/ssh"
+	"github.com/nixfleet/nixfleet/internal/state"
 )
+
+// Execer is the SSH execution interface used by reboot checks.
+type Execer = state.Execer
 
 // RebootStatus represents the reboot requirement status of a host
 type RebootStatus struct {
@@ -63,21 +69,125 @@ func NewOrchestrator(config RebootConfig) *Orchestrator {
 }
 
 // CheckRebootRequired checks if a host needs a reboot
-func (o *Orchestrator) CheckRebootRequired(ctx context.Context, client *ssh.Client, base string) (*RebootStatus, error) {
-	switch base {
-	case "ubuntu":
+func (o *Orchestrator) CheckRebootRequired(ctx context.Context, client Execer, base string) (*RebootStatus, error) {
+	if base == inventory.BaseKairos {
+		return CheckKairosReboot(ctx, client)
+	}
+	switch inventory.NormalizeBase(base) {
+	case inventory.BaseUbuntu:
 		return o.checkUbuntuReboot(ctx, client)
-	case "nixos":
+	case inventory.BaseNixOS:
 		return o.checkNixOSReboot(ctx, client)
-	case "darwin":
+	case inventory.BaseDarwin:
 		return o.checkDarwinReboot(ctx, client)
 	default:
 		return &RebootStatus{Required: false, Reason: "unsupported base"}, nil
 	}
 }
 
+// CheckKairosReboot checks if a Kairos host has a staged OS upgrade awaiting reboot.
+func CheckKairosReboot(ctx context.Context, client Execer) (*RebootStatus, error) {
+	hs, err := state.NewManager().ReadState(ctx, client)
+	if err != nil {
+		return nil, err
+	}
+
+	readBootID := func() (string, error) {
+		res, err := client.Exec(ctx, "cat /proc/sys/kernel/random/boot_id 2>/dev/null || true")
+		if err != nil {
+			return "", fmt.Errorf("reading boot_id: %w", err)
+		}
+		if res == nil {
+			return "", nil
+		}
+		return strings.TrimSpace(res.Stdout), nil
+	}
+
+	if hs.Kairos != nil && (hs.Kairos.StagedImage != "" || hs.Kairos.StagedDigest != "") {
+		target := hs.Kairos.StagedImage
+		if target == "" {
+			target = hs.Kairos.StagedDigest
+		}
+		if hs.Kairos.StagedBootID != "" {
+			bootID, err := readBootID()
+			if err != nil {
+				return nil, err
+			}
+			if bootID != "" {
+				if bootID == hs.Kairos.StagedBootID {
+					return &RebootStatus{
+						Required: true,
+						Reason:   fmt.Sprintf("staged Kairos image %s awaiting reboot", target),
+					}, nil
+				}
+				return &RebootStatus{Required: false}, nil
+			}
+		}
+		if hs.Kairos.BootedImage != "" && hs.Kairos.StagedImage != "" {
+			if hs.Kairos.StagedImage != hs.Kairos.BootedImage {
+				return &RebootStatus{
+					Required: true,
+					Reason:   fmt.Sprintf("staged Kairos image %s awaiting reboot", target),
+				}, nil
+			}
+			return &RebootStatus{Required: false}, nil
+		}
+		if hs.Kairos.BootedDigest != "" && hs.Kairos.StagedDigest != "" {
+			if hs.Kairos.StagedDigest != hs.Kairos.BootedDigest {
+				return &RebootStatus{
+					Required: true,
+					Reason:   fmt.Sprintf("staged Kairos image %s awaiting reboot", target),
+				}, nil
+			}
+			return &RebootStatus{Required: false}, nil
+		}
+		// Fallback: query kairos-agent state for booted image if BootedImage wasn't recorded.
+		if res, err := client.Exec(ctx, "kairos-agent state get kairos.image 2>/dev/null || true"); err == nil && res != nil {
+			booted := strings.TrimSpace(strings.Trim(res.Stdout, `"'`))
+			if booted != "" && booted == target {
+				return &RebootStatus{Required: false}, nil
+			}
+		}
+		return &RebootStatus{
+			Required: true,
+			Reason:   fmt.Sprintf("staged Kairos image %s awaiting reboot", target),
+		}, nil
+	}
+
+	// Fallback for out-of-band kairos-upgrade.sh sentinel file.
+	stagedRes, err := client.Exec(ctx, "if [ -f /var/lib/nixfleet/kairos-staged.json ]; then cat /var/lib/nixfleet/kairos-staged.json; fi")
+	if err == nil && stagedRes != nil && stagedRes.ExitCode == 0 && strings.TrimSpace(stagedRes.Stdout) != "" {
+		var staged struct {
+			StagedImage  string `json:"staged_image"`
+			StagedDigest string `json:"staged_digest"`
+			StagedBootID string `json:"staged_boot_id"`
+		}
+		if jerr := json.Unmarshal([]byte(stagedRes.Stdout), &staged); jerr == nil && (staged.StagedImage != "" || staged.StagedDigest != "") {
+			target := staged.StagedImage
+			if target == "" {
+				target = staged.StagedDigest
+			}
+			if staged.StagedBootID != "" {
+				bootID, err := readBootID()
+				if err != nil {
+					return nil, err
+				}
+				if bootID != "" && bootID != staged.StagedBootID {
+					return &RebootStatus{Required: false}, nil
+				}
+			}
+			return &RebootStatus{
+				Required: true,
+				Reason:   fmt.Sprintf("staged Kairos image %s awaiting reboot", target),
+			}, nil
+		}
+	}
+
+	return &RebootStatus{Required: false}, nil
+}
+
 // checkUbuntuReboot checks for reboot requirement on Ubuntu
-func (o *Orchestrator) checkUbuntuReboot(ctx context.Context, client *ssh.Client) (*RebootStatus, error) {
+func (o *Orchestrator) checkUbuntuReboot(ctx context.Context, client Execer) (*RebootStatus, error) {
 	status := &RebootStatus{}
 
 	// Check /var/run/reboot-required
@@ -103,7 +213,7 @@ func (o *Orchestrator) checkUbuntuReboot(ctx context.Context, client *ssh.Client
 }
 
 // checkNixOSReboot checks for reboot requirement on NixOS
-func (o *Orchestrator) checkNixOSReboot(ctx context.Context, client *ssh.Client) (*RebootStatus, error) {
+func (o *Orchestrator) checkNixOSReboot(ctx context.Context, client Execer) (*RebootStatus, error) {
 	status := &RebootStatus{}
 
 	// Compare running kernel with booted kernel
@@ -143,7 +253,7 @@ func (o *Orchestrator) checkNixOSReboot(ctx context.Context, client *ssh.Client)
 }
 
 // checkDarwinReboot checks for reboot requirement on macOS
-func (o *Orchestrator) checkDarwinReboot(ctx context.Context, client *ssh.Client) (*RebootStatus, error) {
+func (o *Orchestrator) checkDarwinReboot(ctx context.Context, client Execer) (*RebootStatus, error) {
 	status := &RebootStatus{}
 
 	// Check for pending software updates that require restart
@@ -340,7 +450,7 @@ func (o *Orchestrator) waitForHost(ctx context.Context, pool *ssh.Pool, host str
 }
 
 // RunPostRebootHook runs the post-reboot hook on a host
-func (o *Orchestrator) RunPostRebootHook(ctx context.Context, client *ssh.Client) error {
+func (o *Orchestrator) RunPostRebootHook(ctx context.Context, client Execer) error {
 	if o.config.PostRebootHook == "" {
 		return nil
 	}
