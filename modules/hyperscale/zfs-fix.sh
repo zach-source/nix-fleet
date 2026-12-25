@@ -10,6 +10,11 @@ patch=$1 tag=$2
 k=$(uname -r)
 export DEBIAN_FRONTEND=noninteractive
 
+# Before the package, because its installation writes a new initrd.
+if [ ! -e "/boot/initrd.img-$k.ubuntu-zfs" ] && [[ $(modinfo -k "$k" -F version zfs) != *"$tag" ]]; then
+  cp "/boot/initrd.img-$k" "/boot/initrd.img-$k.ubuntu-zfs"
+fi
+
 if ! dpkg-query -W -f '${db:Status-Status}' zfs-dkms 2>/dev/null | grep -qx installed; then
   apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \
     "zfs-dkms=$(dpkg-query -W -f '${Version}' zfsutils-linux)" "linux-headers-$k"
@@ -30,7 +35,6 @@ fi
 fixed() { [[ $(modinfo -k "$k" -F version zfs) == *"$tag" ]]; }
 if ! fixed; then
   dkms build "zfs/$v" -k "$k" --force
-  [ -e "/boot/initrd.img-$k.ubuntu-zfs" ] || cp "/boot/initrd.img-$k" "/boot/initrd.img-$k.ubuntu-zfs"
   dkms install "zfs/$v" -k "$k" --force
   fixed
   update-initramfs -u -k "$k"
