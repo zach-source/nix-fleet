@@ -1,0 +1,192 @@
+diff --git a/module/zfs/dnode.c b/module/zfs/dnode.c
+index e0cc4a7e1..51701fb6e 100644
+--- a/module/zfs/dnode.c
++++ b/module/zfs/dnode.c
+@@ -2171,8 +2171,9 @@ dnode_dirty_l1range(dnode_t *dn, uint64_t start_blkid, uint64_t end_blkid,
+ 		/*
+ 		 * Setup the next blkid we want to search for.
+ 		 */
+-		db_search->db_blkid = db->db_blkid + 1;
+-		ASSERT3U(db->db_blkid, >=, start_blkid);
++		uint64_t blkid = db->db_blkid;
++		db_search->db_blkid = blkid + 1;
++		ASSERT3U(blkid, >=, start_blkid);
+ 
+ 		/*
+ 		 * If the dbuf transitions to DB_EVICTING while we're trying
+@@ -2180,10 +2181,11 @@ dnode_dirty_l1range(dnode_t *dn, uint64_t start_blkid, uint64_t end_blkid,
+ 		 * the dbuf hash table. This will result in a call to
+ 		 * dbuf_create() which needs to acquire the dn_dbufs_mtx
+ 		 * lock. To avoid a deadlock, we drop the lock before
+-		 * dirtying the level-1 dbuf.
++		 * dirtying the level-1 dbuf.  We have no hold on the dbuf,
++		 * so it can be freed then: don't use db after this.
+ 		 */
+ 		mutex_exit(&dn->dn_dbufs_mtx);
+-		dnode_dirty_l1(dn, db->db_blkid, tx);
++		dnode_dirty_l1(dn, blkid, tx);
+ 		mutex_enter(&dn->dn_dbufs_mtx);
+ 	}
+ 
+@@ -2208,6 +2210,101 @@ dnode_dirty_l1range(dnode_t *dn, uint64_t start_blkid, uint64_t end_blkid,
+ 	mutex_exit(&dn->dn_dbufs_mtx);
+ }
+ 
++/*
++ * Dirty the level-1 blocks in [start, end) that dnode_next_offset() finds.
++ */
++static void
++dnode_dirty_l1_linked(dnode_t *dn, uint64_t start, uint64_t end, dmu_tx_t *tx)
++{
++	int shift = dn->dn_datablkshift + dn->dn_indblkshift - SPA_BLKPTRSHIFT;
++
++	for (uint64_t i = start; i < end; i++) {
++		/*
++		 * Set i to the blockid of the next non-hole
++		 * level-1 indirect block at or after i.  Note
++		 * that dnode_next_offset() operates in terms of
++		 * level-0-equivalent bytes.
++		 */
++		uint64_t ibyte = i << shift;
++		int err = dnode_next_offset(dn, DNODE_FIND_HAVELOCK,
++		    &ibyte, 2, 1, 0);
++		i = ibyte >> shift;
++		if (i >= end)
++			break;
++
++		/*
++		 * Normally we should not see an error, either
++		 * from dnode_next_offset() or dbuf_hold_level()
++		 * (except for ESRCH from dnode_next_offset).
++		 * If there is an i/o error, then when we read
++		 * this block in syncing context, it will use
++		 * ZIO_FLAG_MUSTSUCCEED, and thus hang/panic according
++		 * to the "failmode" property.  dnode_next_offset()
++		 * doesn't have a flag to indicate MUSTSUCCEED.
++		 */
++		if (err != 0)
++			break;
++
++		dnode_dirty_l1(dn, i, tx);
++	}
++}
++
++/*
++ * Dirty the level-1 blocks in [start, end) that dnode_next_offset() can miss
++ * because the syncing txg is still writing the tree above them.
++ *
++ * A written block may be evicted once its BP is in its parent, but the BP of
++ * the parent is a hole in the grandparent until all the children of the
++ * parent are ready.  A search that does not start below that parent skips
++ * it.  The parent is dirty, so it is in core: search from its first block.
++ *
++ * Go up the levels, and let the caller search from the dnode last.  If an
++ * ancestor is written and evicted meanwhile, the next level has its BP.
++ */
++static void
++dnode_dirty_l1_unlinked(dnode_t *dn, uint64_t start, uint64_t end,
++    dmu_tx_t *tx)
++{
++	int epbs = dn->dn_indblkshift - SPA_BLKPTRSHIFT;
++	dmu_buf_impl_t *db_search;
++
++	if (start >= end)
++		return;
++
++	db_search = kmem_zalloc(sizeof (dmu_buf_impl_t), KM_SLEEP);
++	db_search->db_state = DB_SEARCH;
++
++	for (int level = 2; level < dn->dn_nlevels; level++) {
++		int shift = (level - 1) * epbs;
++
++		db_search->db_level = level;
++		db_search->db_blkid = start >> shift;
++		for (;;) {
++			dmu_buf_impl_t *db;
++			avl_index_t where;
++			uint64_t blkid;
++
++			mutex_enter(&dn->dn_dbufs_mtx);
++			db = avl_find(&dn->dn_dbufs, db_search, &where);
++			ASSERT0P(db);
++			db = avl_nearest(&dn->dn_dbufs, where, AVL_AFTER);
++			if (db == NULL || db->db_level != level ||
++			    db->db_blkid > (end - 1) >> shift) {
++				mutex_exit(&dn->dn_dbufs_mtx);
++				break;
++			}
++			blkid = db->db_blkid;
++			mutex_exit(&dn->dn_dbufs_mtx);
++
++			dnode_dirty_l1_linked(dn, MAX(start, blkid << shift),
++			    MIN(end, (blkid + 1) << shift), tx);
++			db_search->db_blkid = blkid + 1;
++		}
++	}
++
++	kmem_free(db_search, sizeof (dmu_buf_impl_t));
++}
++
+ static void
+ dnode_partial_zero(dnode_t *dn, uint64_t off, uint64_t blkoff, uint64_t len,
+     dmu_tx_t *tx)
+@@ -2367,37 +2464,8 @@ dnode_free_range(dnode_t *dn, uint64_t off, uint64_t len, dmu_tx_t *tx)
+ 
+ 		dnode_dirty_l1range(dn, first, last, tx);
+ 
+-		int shift = dn->dn_datablkshift + dn->dn_indblkshift -
+-		    SPA_BLKPTRSHIFT;
+-		for (uint64_t i = first + 1; i < last; i++) {
+-			/*
+-			 * Set i to the blockid of the next non-hole
+-			 * level-1 indirect block at or after i.  Note
+-			 * that dnode_next_offset() operates in terms of
+-			 * level-0-equivalent bytes.
+-			 */
+-			uint64_t ibyte = i << shift;
+-			int err = dnode_next_offset(dn, DNODE_FIND_HAVELOCK,
+-			    &ibyte, 2, 1, 0);
+-			i = ibyte >> shift;
+-			if (i >= last)
+-				break;
+-
+-			/*
+-			 * Normally we should not see an error, either
+-			 * from dnode_next_offset() or dbuf_hold_level()
+-			 * (except for ESRCH from dnode_next_offset).
+-			 * If there is an i/o error, then when we read
+-			 * this block in syncing context, it will use
+-			 * ZIO_FLAG_MUSTSUCCEED, and thus hang/panic according
+-			 * to the "failmode" property.  dnode_next_offset()
+-			 * doesn't have a flag to indicate MUSTSUCCEED.
+-			 */
+-			if (err != 0)
+-				break;
+-
+-			dnode_dirty_l1(dn, i, tx);
+-		}
++		dnode_dirty_l1_unlinked(dn, first + 1, last, tx);
++		dnode_dirty_l1_linked(dn, first + 1, last, tx);
+ 		rw_exit(&dn->dn_struct_rwlock);
+ 	}
+ 
+diff --git a/module/zfs/dnode_sync.c b/module/zfs/dnode_sync.c
+index 046ceddb3..70b09d82a 100644
+--- a/module/zfs/dnode_sync.c
++++ b/module/zfs/dnode_sync.c
+@@ -305,9 +305,12 @@ free_children(dmu_buf_impl_t *db, uint64_t blkid, uint64_t nblks,
+ 	 * ancestor of the first or last block to be freed.  The first and
+ 	 * last L1 indirect blocks are always dirtied by dnode_free_range().
+ 	 */
+-	db_lock_type_t dblt = dmu_buf_lock_parent(db, RW_READER, FTAG);
+-	VERIFY(BP_GET_FILL(db->db_blkptr) == 0 || db->db_dirtycnt > 0);
+-	dmu_buf_unlock_parent(db, dblt, FTAG);
++	if (!free_indirects) {
++		db_lock_type_t dblt = dmu_buf_lock_parent(db, RW_READER, FTAG);
++		VERIFY_IMPLY(BP_GET_FILL(db->db_blkptr) > 0,
++		    db->db_dirtycnt > 0);
++		dmu_buf_unlock_parent(db, dblt, FTAG);
++	}
+ 
+ 	dbuf_release_bp(db);
+ 	bp = db->db.db_data;
