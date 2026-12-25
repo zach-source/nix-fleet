@@ -16,6 +16,8 @@ if [ ! -e "/boot/initrd.img-$k.ubuntu-zfs" ] && [[ $(modinfo -k "$k" -F version 
 fi
 
 if ! dpkg-query -W -f '${db:Status-Status}' zfs-dkms 2>/dev/null | grep -qx installed; then
+  # Old package lists name versions that the mirror no longer has (404).
+  apt-get -o DPkg::Lock::Timeout=600 update -q
   apt-get -o DPkg::Lock::Timeout=600 install -y --no-install-recommends \
     "zfs-dkms=$(dpkg-query -W -f '${Version}' zfsutils-linux)" "linux-headers-$k"
 fi
