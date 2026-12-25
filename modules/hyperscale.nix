@@ -63,6 +63,11 @@ let
   hasLinstor = cfg.linstorMirrors != [ ];
   hasScratch = cfg.scratchMirrors != [ ];
   hasPools = hasLinstor || hasScratch;
+  isKairos = config.nixfleet.host.base == "kairos";
+  # On immutable Kairos, the nixfleet1 ZFS patch is baked into the
+  # nixfleet-hyperscale OCI image at build time rather than built via runtime
+  # apt-get / DKMS / update-initramfs.
+  zfsFixRuntime = cfg.zfsFix && !isKairos;
 
   script = "/usr/local/bin/nixfleet-hyperscale-zpool";
   luksScript = "/usr/local/bin/nixfleet-hyperscale-luks";
@@ -410,7 +415,7 @@ in
         '';
       };
     }
-    // lib.optionalAttrs cfg.zfsFix {
+    // lib.optionalAttrs zfsFixRuntime {
       "/usr/local/bin/nixfleet-zfs-fix" = {
         mode = "0755";
         owner = "root";
@@ -487,8 +492,8 @@ in
       };
     };
 
-    nixfleet.systemd.units = lib.mkIf (hasPools || cfg.zfsFix) (
-      lib.optionalAttrs cfg.zfsFix {
+    nixfleet.systemd.units = lib.mkIf (hasPools || zfsFixRuntime) (
+      lib.optionalAttrs zfsFixRuntime {
         # At each boot too, because a new kernel or package can bring the Ubuntu module back.
         "nixfleet-zfs-fix.service" = {
           enabled = true;
@@ -569,15 +574,17 @@ in
 
     nixfleet.hooks.preActivate = ''
       # --- hyperscale prerequisites (NixFleet hyperscale module) ---
-      # Distro packages, so ZFS integrates with the host udev/systemd and the
-      # headers match the running kernel. Match "ii" to require a full install.
-      for pkg in zfsutils-linux "linux-headers-$(uname -r)"${lib.optionalString cfg.linstorEncrypted " cryptsetup-bin"}; do
-        if ! dpkg -l "$pkg" 2>/dev/null | grep -q '^ii'; then
-          echo "hyperscale: installing $pkg"
-          DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" \
-            || echo "hyperscale: WARNING apt-get install $pkg failed"
-        fi
-      done
+      ${lib.optionalString (config.nixfleet.host.base != "kairos") ''
+        # Distro packages, so ZFS integrates with the host udev/systemd and the
+        # headers match the running kernel. Match "ii" to require a full install.
+        for pkg in zfsutils-linux "linux-headers-$(uname -r)"${lib.optionalString cfg.linstorEncrypted " cryptsetup-bin"}; do
+          if ! dpkg -l "$pkg" 2>/dev/null | grep -q '^ii'; then
+            echo "hyperscale: installing $pkg"
+            DEBIAN_FRONTEND=noninteractive apt-get install -y "$pkg" \
+              || echo "hyperscale: WARNING apt-get install $pkg failed"
+          fi
+        done
+      ''}
 
       modprobe zfs 2>/dev/null || echo "hyperscale: WARNING modprobe zfs failed"
       echo ${arcBytes} > /sys/module/zfs/parameters/zfs_arc_max 2>/dev/null \
