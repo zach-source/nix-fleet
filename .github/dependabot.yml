@@ -1,0 +1,13 @@
+version: 2
+updates:
+  # One pull request each week for all actions. The cooldown keeps out a release
+  # that is less than 7 days old: a bad release is usually found in that time.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]
